@@ -1,0 +1,55 @@
+{
+  "name": "@ethioplate/api",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "test": "tsx --test --test-concurrency=1 --test-timeout=30000 test/**/*.test.ts",
+    "test:ui": "tsx --tsconfig ../client/tsconfig.json --test --test-concurrency=1 --test-timeout=120000 test-ui/*.ui.ts",
+    "test:e2e": "tsx --tsconfig ../client/tsconfig.json --test --test-concurrency=1 --test-timeout=60000 test-e2e/*.e2e.ts",
+    "db:migrate": "tsx --env-file-if-exists=.env src/scripts/migrate.ts",
+    "platform:create-admin": "tsx --env-file-if-exists=.env src/scripts/create-platform-admin.ts",
+    "platform:grant": "tsx --env-file-if-exists=.env src/scripts/platform-grant.ts",
+    "admin:create": "tsx --env-file-if-exists=.env src/scripts/create-admin.ts",
+    "db:reset-data":"tsx --env-file-if-exists=.env src/scripts/reset-data.ts",
+    "db:pull": "drizzle-kit pull"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/cors": "^11.4.0",
+    "@fastify/jwt": "^10.2.7",
+    "@fastify/rate-limit": "^11.2.2",
+    "drizzle-orm": "^0.45.4",
+    "fastify": "^5.12.8",
+    "fastify-type-provider-zod": "^7.0.0",
+    "postgres": "^3.4.9",
+    "socket.io": "^4.8.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.14",
+    "@electric-sql/pglite-socket": "^0.2.17",
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^22.20.5",
+    "drizzle-kit": "^0.31.11",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-prettier": "^5.5.7",
+    "globals": "^15.15.0",
+    "pino-pretty": "^13.2.0",
+    "playwright": "^1.64.1",
+    "prettier": "^3.9.10",
+    "socket.io-client": "^4.8.4",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.72.1"
+  }
+}

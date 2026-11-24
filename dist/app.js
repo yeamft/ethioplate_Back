@@ -1,0 +1,78 @@
+import cors from "@fastify/cors";
+import rateLimit from "@fastify/rate-limit";
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler, } from "fastify-type-provider-zod";
+import { authRoutes } from "./modules/auth/routes.js";
+import { catalogRoutes } from "./modules/catalog/routes.js";
+import { inventoryRoutes } from "./modules/inventory/routes.js";
+import { moduleRecordRoutes } from "./modules/module-records/routes.js";
+import { orderRoutes } from "./modules/orders/routes.js";
+import { paymentRoutes } from "./modules/payments/routes.js";
+import { printRoutes } from "./modules/print/routes.js";
+import { publicRoutes } from "./modules/public/routes.js";
+import { staffRoutes } from "./modules/staff/routes.js";
+import { registerAuth } from "./plugins/auth.js";
+import { registerDb } from "./plugins/db.js";
+import { healthRoutes } from "./routes/health.js";
+import { registerRealtime } from "./realtime/index.js";
+export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }) {
+    const app = Fastify({
+        trustProxy: env.TRUST_PROXY,
+        logger: logger ?? {
+            level: env.LOG_LEVEL,
+            transport: env.NODE_ENV === "development"
+                ? { target: "pino-pretty", options: { singleLine: true } }
+                : undefined,
+            redact: ["req.headers.authorization", "req.headers.cookie", 'res.headers["set-cookie"]'],
+        },
+    }).withTypeProvider();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    // Client errors (validation, 4xx) pass through; unexpected failures are logged
+    // in full but never leak internals (SQL, stack details) to the caller.
+    app.setErrorHandler((error, request, reply) => {
+        const statusCode = error.statusCode ?? 500;
+        if (statusCode < 500)
+            return reply.send(error);
+        request.log.error({ err: error }, "unhandled error");
+        return reply
+            .code(statusCode)
+            .send({ error: "internal_error", message: "Something went wrong. Please try again." });
+    });
+    const corsOrigins = env.CORS_ORIGIN.split(",")
+        .map((o) => o.trim())
+        .filter(Boolean);
+    await app.register(cors, {
+        origin: corsOrigins,
+        credentials: true,
+        // @fastify/cors only allows GET/HEAD/POST by default; browsers would then
+        // refuse every PUT/DELETE (saving menus, tables, orders, staff, stock...).
+        methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+    });
+    // Opt-in per route via `config.rateLimit`.
+    await app.register(rateLimit, { global: false });
+    registerDb(app, db, sql);
+    await registerAuth(app, {
+        jwtSecret: env.JWT_SECRET,
+        accessTokenTtlSeconds: env.ACCESS_TOKEN_TTL_SECONDS,
+    });
+    registerRealtime(app, { origins: corsOrigins, expirySweepMs: realtimeExpirySweepMs });
+    await app.register(healthRoutes);
+    await app.register(authRoutes, {
+        accessTokenTtlSeconds: env.ACCESS_TOKEN_TTL_SECONDS,
+        refreshTokenTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
+        // SameSite=None is only accepted on Secure cookies.
+        cookieSecure: env.COOKIE_SAME_SITE === "none" || (env.COOKIE_SECURE ?? env.NODE_ENV === "production"),
+        cookieSameSite: env.COOKIE_SAME_SITE,
+    });
+    await app.register(orderRoutes);
+    await app.register(paymentRoutes);
+    await app.register(moduleRecordRoutes);
+    await app.register(inventoryRoutes);
+    await app.register(catalogRoutes);
+    await app.register(publicRoutes);
+    await app.register(staffRoutes);
+    await app.register(printRoutes);
+    return app;
+}
+//# sourceMappingURL=app.js.map
