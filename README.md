@@ -1,0 +1,320 @@
+# EthioPlate API
+
+Self-hosted backend replacing Supabase: **Fastify + TypeScript + Zod + Drizzle + PostgreSQL**.
+
+The frontend (repo root) still talks to Supabase today. Domains move to this API one at a
+time; see "Roadmap" below.
+
+## Run locally
+
+Requires Docker (for Postgres) and Node 22+.
+
+```bash
+# from the repo root: start Postgres only
+docker compose up -d db
+
+cd server
+cp .env.example .env
+npm install
+npm run db:migrate   # compat layer + supabase/migrations + migrations
+npm run dev          # http://localhost:4000/health, /health/db
+```
+
+Or run the whole stack (Postgres + API, migrations run on start):
+
+```bash
+docker compose up -d --build
+```
+
+## Scripts
+
+| Script                                  | What it does                                                                                                                                    |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                           | API with hot reload (reads `.env`)                                                                                                              |
+| `npm test`                              | Route + integration tests (in-process Postgres via PGlite, no Docker); files run one at a time — parallel PGlite instances crashed Node 24's V8 |
+| `npm run typecheck` / `build` / `start` | TypeScript check, compile to `dist/`, run compiled build                                                                                        |
+| `npm run db:migrate`                    | Apply pending SQL migrations, tracked in `public.schema_migrations`                                                                             |
+| `npm run platform:create-admin`         | Create a platform administrator (signs in at `/admin`, manages restaurants, belongs to none)                                                    |
+| `npm run platform:grant`                | Make an existing account a platform administrator (`--email=...`, `--revoke` to undo)                                                           |
+| `npm run admin:create`                  | Create a restaurant (tenant) and its first Administrator, or add an Administrator to one (see "First sign-in")                                  |
+| `npm run db:pull`                       | Introspect the database into typed Drizzle tables (`src/db/introspected/`)                                                                      |
+
+## Database
+
+### Using a Supabase-hosted database
+
+Supabase is used as Postgres only; the API never calls Supabase's REST/Auth/Realtime.
+
+1. Put the Session pooler URI (Supabase → Connect → Session pooler, port 5432) in `.env` as
+   `DATABASE_URL`. TLS is enabled automatically for Supabase hosts.
+2. `npm run db:migrate -- --dry-run` and read the plan. On a database where the legacy
+   migrations were applied by hand, each one is either recorded as already applied
+   (`baseline`, its tables/columns/functions exist, or it only seeds data) or applied because
+   something it creates is missing. Seed migrations are never re-run.
+3. `npm run db:migrate` to apply it.
+
+The API migrations change keys to `(tenant_id, …)` and replace the print RPCs, so after they
+run, an app still talking to that project through Supabase's REST API can no longer write to
+it. Run them against the live project only at cut-over; use a separate project before that.
+
+- `db/supabase-compat.sql` recreates the Supabase-only pieces the legacy migrations need
+  (`auth.users`, `auth.identities`, `auth.uid()`, `auth.jwt()`, the `anon` / `authenticated` /
+  `service_role` roles, `pgcrypto` in `extensions`, the `supabase_realtime` publication).
+  `auth.uid()` reads `request.jwt.claims`, so existing RPCs keep working when the API sets it
+  per transaction.
+- `supabase/migrations/*.sql` is the legacy schema, applied unchanged.
+- `migrations/*.sql` holds new, backend-owned changes (e.g. `0001_tenants.sql`).
+- Schema changes are written as SQL migrations; Drizzle is used for typed queries.
+
+## First sign-in
+
+Migration `020` seeds `manager@example.com` / `manager123` in the `default` restaurant. That
+password is public: the API logs a warning at startup while it still works. Change it on the
+Staff page, or create your own Administrator and remove that account:
+
+```bash
+npm run admin:create -- --email=owner@example.com --name="Owner Name"
+# a new restaurant (multi-tenant): give it a slug and a name
+npm run admin:create -- --slug=addis-grill --restaurant="Addis Grill" --email=... --name=...
+```
+
+The password comes from `ADMIN_PASSWORD` or a prompt (min 8 characters). The new account signs
+in by email + password, or by password alone on the POS screen. A client build serves one
+restaurant, chosen by `VITE_TENANT_SLUG` (default `default`).
+
+## Platform (many restaurants)
+
+Every restaurant is a row in `tenants` (`slug` is the restaurant code staff enter at
+sign-in) and every operational row carries its `tenant_id`. Platform administrators
+(`platform_admins`) manage restaurants. They are usually **platform accounts** created
+with `npm run platform:create-admin`: members of the internal `platform` tenant
+(`kind = 'platform'`, never listed as a restaurant), signing in by email at the app's
+`/admin` page, and refused (`403 platform_account`) on every route except `/auth/*` and
+`/platform/*`. `npm run platform:grant` can also give the right to a restaurant account.
+
+| Endpoint                                                | Purpose                                                                               |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `GET /platform/restaurants`                             | All restaurants with staff/admin counts and last order time                           |
+| `POST /platform/restaurants`                            | `{ slug, name, admin: { email, name, password } }` → new restaurant + its first admin |
+| `PATCH /platform/restaurants/:id`                       | `{ name?, active? }`; suspending signs its staff out at once and closes their sockets |
+| `GET /platform/restaurants/:id`                         | Open orders, orders and payments of the last 30 days, staff accounts and last sign-in |
+| `POST /platform/restaurants/:id/staff/:userId/password` | Reset a staff member's password (`{ password }`); signs them out everywhere           |
+| `POST /platform/restaurants/:id/admins`                 | Add an Administrator to a restaurant                                                  |
+
+- A suspended restaurant is refused on every authenticated request (`401
+restaurant_suspended`), even with a token issued before; the active flag is cached
+  for at most 30 s and updated immediately by the route. Its public menu and sign-in
+  return 404. A platform admin cannot suspend their own restaurant.
+- Codes are lowercase letters, digits and dashes; `admin`, `api`, `app`, `login`,
+  `platform`, `public`, `r`, `m` and `www` are reserved.
+- The signed-in user (`/auth/me`, sign-in responses) includes `tenantSlug`,
+  `tenantName` and `platformAdmin`. `GET /public/:tenant/profile` also returns
+  `restaurant: { slug, name }` for restaurants without a saved profile.
+
+## Auth
+
+Staff accounts are the existing `auth.users` + `public.profiles` rows, so passwords set on
+Supabase keep working after the data move.
+
+| Endpoint                    | Purpose                                                             |
+| --------------------------- | ------------------------------------------------------------------- |
+| `POST /auth/login`          | `{ email, password }` → session                                     |
+| `POST /auth/login/password` | `{ password, tenant? }` → session (POS password-only login)         |
+| `POST /auth/refresh`        | Uses the `ep_refresh` cookie → new access token, rotates the cookie |
+| `POST /auth/logout`         | Revokes the session, clears the cookie                              |
+| `GET /auth/me`              | Current user (needs `Authorization: Bearer <accessToken>`)          |
+
+- **Access token**: HS256 JWT, 15 min, claims `sub`, `tid` (tenant), `role`, `branch`, `email`.
+  Send it as `Authorization: Bearer …`. Keep it in memory on the client, not in localStorage.
+- **Refresh token**: random, stored hashed in `auth_refresh_tokens`, sent as an httpOnly,
+  `SameSite=Strict` cookie scoped to `/auth`. Rotated on every refresh; replaying an old one
+  revokes the whole session. The frontend should run one refresh at a time.
+- Login routes are rate-limited (10/min per IP). Password-only login refuses a password shared
+  by two accounts (409) rather than picking one.
+- Protect routes with `preHandler: app.authenticate` or `app.requireRole("Administrator", …)`.
+
+## Orders & payments
+
+Wire format is the database row (snake_case), the same shape the frontend's `orderToRow` /
+`paymentToRow` already produce, so switching the frontend from Supabase is a transport swap.
+All routes require a signed-in user and are scoped to the token's tenant.
+
+| Endpoint             | Purpose                                                                          |
+| -------------------- | -------------------------------------------------------------------------------- |
+| `GET /orders/live`   | Open orders + orders closed in the last `closedSinceDays` (default 30)           |
+| `GET /orders`        | Paged history: `page`, `pageSize` (≤100), `status=A,B`, `from`/`to` (YYYY-MM-DD) |
+| `PUT /orders`        | Batch upsert `{ rows }` (≤200) → `{ saved, rejected }`                           |
+| `DELETE /orders/:id` | Managers only                                                                    |
+| `GET /payments`      | `since` (ISO, default 7 days ago), `page`, `pageSize` (≤1000)                    |
+| `PUT /payments`      | Batch upsert `{ rows }` (≤500)                                                   |
+
+- Upserts only touch the columns a row carries; omitted columns are left as they are.
+- `tenant_id`, `created_by`, `created_at` and `updated_at` are set by the server.
+- A row whose id belongs to another tenant (or a payment pointing at another tenant's order) is
+  not written; the response is `409` listing it under `rejected`, other rows are still saved.
+- Day ranges are Ethiopia time and padded by one day each side; the frontend narrows them with
+  `orderReportDayKey`, exactly as it did with Supabase.
+
+## Stock, inventory and other module documents
+
+**Module records** (`module_records`) are the app's main document store: all stock modules
+(items, ledger, lots, vouchers, counts, recipes, ...), daily purchases, petty cash, branches,
+receipts and more. Keyed by `(tenant_id, module_key, record_id)`.
+
+| Endpoint                        | Purpose                                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------------------- |
+| `GET /modules/records?keys=a,b` | Active rows `{ module_key, record_id, data }` for up to 50 modules                           |
+| `GET /modules/:key/records/:id` | One record, active or not (e.g. `__meta__/module_records_wipe`)                              |
+| `PUT /modules/:key/records`     | `{ records, removedIds?, deactivateAll? }` — same as `replaceModuleRecords`, one transaction |
+
+Records are soft-deleted (`active = false`). Editing a posted `stock-ledger` entry is refused
+with `409 immutable_ledger` and the whole sync is rolled back.
+
+**Normalized inventory** (`inventory_*`, `goat_registrations`) is the reporting copy the
+frontend dual-writes. Keys and unique constraints are per tenant.
+
+| Endpoint                                                  | Purpose                                                                       |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `GET /inventory/snapshot`                                 | Items, settings, policies, lots, ledger, documents, goats                     |
+| `PUT /inventory/items` · `POST …/items/deactivate`        | Upsert items / soft-delete by `ids`                                           |
+| `PUT /inventory/settings`                                 | `{ row }`, id defaults to `inventory-settings`                                |
+| `PUT /inventory/location-policies`                        | Upsert policies                                                               |
+| `PUT /inventory/lots`                                     | Full current list; others become inactive (atomic)                            |
+| `POST /inventory/ledger`                                  | Append-only: `{ inserted, skipped }`, never updates                           |
+| `PUT /inventory/documents`                                | Upsert; a reused type+number merges into the existing document (`mergedInto`) |
+| `PUT /inventory/goat-registrations` · `POST …/deactivate` | Upsert / cancel                                                               |
+
+References to unknown items and duplicate policies return `409`, not `500`.
+`clear_inventory_ledger(tenant_id)` now clears one tenant only.
+
+## Catalog (menu, floor, suppliers, records, ...)
+
+One table-driven module serves the remaining POS tables; each is keyed by `(tenant_id, key)`.
+
+| Collection                                                            | Table                 | Key    | Notes                                               |
+| --------------------------------------------------------------------- | --------------------- | ------ | --------------------------------------------------- |
+| `menu-items`                                                          | `menu_items`          | `id`   | `station` must exist (409 otherwise)                |
+| `menu-categories`                                                     | `menu_categories`     | `name` | `replace` supported                                 |
+| `stations`                                                            | `production_stations` | `name` | `replace` supported                                 |
+| `dining-tables`                                                       | `dining_tables`       | `id`   | `replace` supported                                 |
+| `stock-items`                                                         | `stock_items`         | `sku`  |                                                     |
+| `suppliers`, `reservations`, `customers`                              | same names            | `id`   |                                                     |
+| `sales-records`, `expense-records`, `purchase-orders`, `guest-orders` |                       | `id`   | listed as a recent window (`since`, default 7 days) |
+
+- `GET /catalog/:name` — active rows (or the recent window)
+- `PUT /catalog/:name` — `{ rows, replace? }` → `{ saved, rejected, deactivated }`; with
+  `replace`, active rows not sent are deactivated in the same transaction
+- `POST /catalog/:name/deactivate` — `{ keys }` soft delete
+
+## Staff admin
+
+Replaces the Supabase service-role server functions (`staff-admin.server.ts`).
+
+| Endpoint            | Who       | Purpose                                        |
+| ------------------- | --------- | ---------------------------------------------- |
+| `GET /staff`        | signed in | Active staff of the tenant                     |
+| `POST /staff`       | managers  | Create: one password for email and POS sign-in |
+| `PUT /staff/:id`    | managers  | Update; empty `password` keeps the current one |
+| `DELETE /staff/:id` | managers  | Deactivate and sign out                        |
+
+Same rules as before: POS passwords unique within the tenant, minimum 6 characters, store
+roles tied to Store 1/2 (not departments), department roles need a location, a tenant always
+keeps one manager, managers cannot remove themselves. New: changing a user's role or password
+or removing them ends their sessions immediately, and the plain-text password is never stored
+in user metadata.
+
+## Print gateway
+
+Tenant-aware replacement for the print RPCs of migration 035.
+
+| Endpoint                                              | Who       | Purpose                                               |
+| ----------------------------------------------------- | --------- | ----------------------------------------------------- |
+| `POST /print/jobs`                                    | staff     | Queue a job; idempotent per `idempotencyKey`          |
+| `GET /print/jobs?status=&gatewayId=&limit=`           | staff     | List jobs                                             |
+| `POST /print/jobs/:id/reprint`                        | staff     | New `REPRINT` job from an existing one                |
+| `GET /print/gateways/:code`                           | staff     | Gateway + queue stats                                 |
+| `POST /print/jobs/:id/retry`                          | operators | Re-queue (not for printed jobs)                       |
+| `POST`/`DELETE /print/jobs/:id/reprint-request`       | operators | Flag / unflag a failed job for reprint                |
+| `POST /print/gateways/:code/heartbeat`                | agent     | Gateway + printer status                              |
+| `POST /print/gateways/:code/claim`                    | agent     | Oldest queued job, claimed atomically (`SKIP LOCKED`) |
+| `POST /print/jobs/:id/printing` · `complete` · `fail` | agent     | `fail` with `requeue` retries until `max_attempts`    |
+
+Operators (and the agent's login) are Administrator, Branch Manager, Supervisor or Cashier.
+The default gateway (`CASHIER-LAPTOP-01`) and printer are created on first use.
+
+## Realtime (Socket.IO)
+
+Connect to the API origin with `io(API_URL, { auth: { token: accessToken } })`.
+
+| Event          | Direction       | Payload                                                                                                                                             |
+| -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `db:change`    | server → client | `{ table, event: "UPDATE", row }`, `{ table, event: "DELETE", key }`, `{ table, event: "INVALIDATE" }`, or `{ table: "module_records", moduleKey }` |
+| `orders:event` | both            | POS ops bus; relayed to the rest of the tenant with `senderId`                                                                                      |
+| `auth:refresh` | client → server | New access token (same user and restaurant) with an ack `{ ok }`; extends the connection instead of dropping it at expiry                           |
+
+- **Rows pushed** (`UPDATE`/`DELETE`): `orders`, `dining_tables`, `menu_items`,
+  `menu_categories`, `payments_ledger`, `sales_records`, `print_jobs`, `print_gateways`,
+  `guest_order_requests` (QR orders, also when a guest sends or edits one; the guest token hash
+  is never sent).
+- **`INVALIDATE`**: every other catalog table (suppliers, customers, reservations, stock items,
+  expenses, purchase orders, stations, ...). The client refetches just that list, debounced.
+- Changes are emitted by the API after each committed write (it is the only writer), only to
+  the writer's tenant.
+- The handshake checks that the user is still active with the token's role. Removing a staff
+  member, or changing their role or password, disconnects their sockets at once.
+- The client hands the socket a refreshed token ~25 s before expiry. If it ever reconnects
+  anyway (network loss), listeners get `{ table: "*", event: "RESYNC" }` and reload, so changes
+  made while offline are not missed.
+- For more than one API instance, add `@socket.io/redis-adapter`.
+
+## Public (no sign-in)
+
+Scoped by the restaurant slug, rate-limited.
+
+| Endpoint                            | Purpose                                                               |
+| ----------------------------------- | --------------------------------------------------------------------- |
+| `GET /public/:tenant/profile`       | Restaurant profile (login screen, guest menu)                         |
+| `GET /public/:tenant/menu?table=T1` | Active menu (no costs), categories, stations, the table if found      |
+| `POST /public/:tenant/guest-orders` | `{ row }` create → `201 { guestToken }`; update needs `x-guest-token` |
+
+Guests can only order for a table on the floor plan, only set `QR_GENERATED` /
+`SENT_TO_WAITER`, and only change their own request until staff take it. (On Supabase any
+anonymous caller could update any guest order.)
+
+## Layout
+
+```
+src/
+  server.ts          entry: env → db → app.listen, graceful shutdown
+  app.ts             buildApp(): Fastify + Zod type provider, CORS, plugins, routes
+  env.ts             validated environment (zod)
+  db/client.ts       postgres-js pool + drizzle
+  db/schema/         hand-written Drizzle tables (new backend tables)
+  db/migrations.ts   migration runner (used by scripts/migrate.ts and tests)
+  plugins/           fastify decorators: db, auth (jwt, authenticate, requireRole)
+  db/tenant-upsert.ts tenant-scoped batch upsert (jsonb_populate_recordset), any key column
+  modules/auth/      auth routes + SQL repository, role groups
+  modules/orders/    orders routes, row schema, queries
+  modules/payments/  payments ledger routes, row schema, queries
+  modules/module-records/ generic document store (stock, purchases, ...)
+  modules/inventory/ normalized inventory tables
+  modules/catalog/   table-driven routes for the remaining POS tables
+  modules/public/    unauthenticated guest QR menu + profile
+  modules/staff/     staff admin + role/location assignment rules (ported from the frontend)
+  modules/print/     print gateway queue
+  realtime/          Socket.IO server: tenant rooms, live row pushes, ops bus
+  routes/            infrastructure routes (health)
+  scripts/migrate.ts CLI entry for migrations
+test/                integration tests against in-process Postgres (PGlite), no Docker needed
+```
+
+## Roadmap
+
+1. ✅ Foundation: API skeleton, Postgres in Docker, legacy schema applied, `tenants` table
+2. ✅ Auth: JWT access tokens + rotating refresh cookie, password-only POS login, roles, tenant in claims
+3. Domains, one at a time: ✅ POS orders & payments → ✅ stock/inventory → ✅ purchases & petty cash → ✅ staff
+4. ✅ Realtime (socket.io) and print gateway queue
+5. ✅ Multi-restaurant platform: `tenant_id` on every operational table (the unused legacy `recipe_boms`, `stock_movements`,
+   `inventory_document_sequences` excepted); `npm run admin:create` onboards a restaurant
+6. ✅ Frontend talks only to this API (`VITE_API_URL`); Supabase is the Postgres host only
+7. Production cut-over: baseline migrations on the live Supabase database, revoke `anon`/`authenticated` grants, deploy
