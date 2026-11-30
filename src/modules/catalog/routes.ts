@@ -1,12 +1,15 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { isLiveTable } from "../../realtime/index.js";
+import { canWrite, catalogWritePolicy } from "../auth/permissions.js";
 import { COLLECTIONS, type Collection } from "./collections.js";
 import { deactivateRows, listRows, saveRows } from "./repository.js";
 
 const DEFAULT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const BATCH_BODY_LIMIT = 10 * 1024 * 1024;
 const errorSchema = z.object({ error: z.string(), message: z.string() });
+
+const FORBIDDEN = { error: "forbidden", message: "Not allowed for your role" } as const;
 
 const pgCode = (error: unknown) => (error as { code?: string } | null)?.code;
 
@@ -45,6 +48,7 @@ export const catalogRoutes: FastifyPluginAsyncZod = async (app) => {
     const c: Collection = collection;
     const base = `/catalog/${name}`;
     const live = isLiveTable(c.table) ? c.table : null;
+    const policy = catalogWritePolicy(name);
 
     app.get(
       base,
@@ -91,12 +95,18 @@ export const catalogRoutes: FastifyPluginAsyncZod = async (app) => {
               rejected: z.array(z.string()),
               deactivated: z.number(),
             }),
+            403: errorSchema,
             409: errorSchema,
           },
         },
       },
-      async (request) => {
+      async (request, reply) => {
         const body = request.body as { rows: Record<string, unknown>[]; replace: boolean };
+        // replace also deactivates the rows left out, so it needs both rights.
+        const role = request.user.role;
+        if (!canWrite(policy.write, role) || (body.replace && !canWrite(policy.deactivate, role))) {
+          return reply.code(403).send(FORBIDDEN);
+        }
         const { deactivatedKeys, ...result } = await saveRows(
           app.sql,
           c,
@@ -117,10 +127,13 @@ export const catalogRoutes: FastifyPluginAsyncZod = async (app) => {
         {
           schema: {
             body: z.object({ keys: z.array(z.string().min(1).max(200)).min(1).max(5000) }),
-            response: { 200: z.object({ deactivated: z.number() }) },
+            response: { 200: z.object({ deactivated: z.number() }), 403: errorSchema },
           },
         },
-        async (request) => {
+        async (request, reply) => {
+          if (!canWrite(policy.deactivate, request.user.role)) {
+            return reply.code(403).send(FORBIDDEN);
+          }
           const keys = await deactivateRows(app.sql, c, request.user.tid, request.body.keys);
           if (live) void app.realtime.rowsChanged(request.user.tid, live, keys);
           else if (keys.length) app.realtime.tableChanged(request.user.tid, c.table);

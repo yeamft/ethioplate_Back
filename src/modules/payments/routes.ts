@@ -1,5 +1,6 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { POS_ROLES } from "../auth/permissions.js";
 import { upsertResultSchema } from "../orders/schema.js";
 import { listPayments, upsertPayments } from "./repository.js";
 import { paymentRowSchema } from "./schema.js";
@@ -47,6 +48,7 @@ export const paymentRoutes: FastifyPluginAsyncZod = async (app) => {
   app.put(
     "/payments",
     {
+      preHandler: app.requireRole(...POS_ROLES),
       schema: {
         body: z.object({ rows: z.array(paymentRowSchema).min(1).max(500) }),
         response: {

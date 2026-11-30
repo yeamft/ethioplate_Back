@@ -6,6 +6,7 @@ import {
   listActiveRecords,
   replaceRecords,
 } from "./repository.js";
+import { canWrite, moduleWriteRoles } from "../auth/permissions.js";
 
 const errorSchema = z.object({ error: z.string(), message: z.string() });
 
@@ -87,11 +88,15 @@ export const moduleRecordRoutes: FastifyPluginAsyncZod = async (app) => {
         }),
         response: {
           200: z.object({ saved: z.number(), deactivated: z.number() }),
+          403: errorSchema,
           409: errorSchema,
         },
       },
     },
     async (request, reply) => {
+      if (!canWrite(moduleWriteRoles(request.params.key), request.user.role)) {
+        return reply.code(403).send({ error: "forbidden", message: "Not allowed for your role" });
+      }
       try {
         const result = await replaceRecords(
           app.sql,

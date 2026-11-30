@@ -1,4 +1,8 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
+import { ALL_WRITER_ROLES, canWrite, STOCK_CONFIG_ROLES } from "../auth/permissions.js";
+
+/** Stock settings and location policies are configuration; the rest is written in the background by many roles. */
+const CONFIG_ROUTES = new Set(["/inventory/settings", "/inventory/location-policies"]);
 import { z } from "zod";
 import {
   appendLedger,
@@ -33,6 +37,15 @@ const BATCH_BODY_LIMIT = 10 * 1024 * 1024;
 
 export const inventoryRoutes: FastifyPluginAsyncZod = async (app) => {
   app.addHook("preHandler", app.authenticate);
+  app.addHook("preHandler", async (request, reply) => {
+    if (reply.sent || request.method === "GET") return;
+    const allowed = CONFIG_ROUTES.has(request.routeOptions.url ?? "")
+      ? STOCK_CONFIG_ROLES
+      : ALL_WRITER_ROLES;
+    if (!canWrite(allowed, request.user.role)) {
+      return reply.code(403).send({ error: "forbidden", message: "Not allowed for your role" });
+    }
+  });
 
   // Constraint violations are the client's data, not a server fault.
   app.setErrorHandler((error, request, reply) => {

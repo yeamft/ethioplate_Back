@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { createRestaurantAdmin } from "../../db/bootstrap.js";
+import { createPlatformAdmin, createRestaurantAdmin } from "../../db/bootstrap.js";
 import { loginPasswordTaken, revokeSessions } from "../staff/repository.js";
 
 // Platform administration: the restaurants hosted on this EthioPlate install.
@@ -19,6 +19,8 @@ const restaurantSchema = z.object({
   staffCount: z.number(),
   adminCount: z.number(),
   lastOrderAt: z.string().nullable(),
+  ordersLast30Days: z.number(),
+  paymentsLast30Days: z.number(),
 });
 
 const adminInput = z.object({
@@ -67,6 +69,8 @@ export const platformRoutes: FastifyPluginAsyncZod = async (app) => {
         staff_count: number;
         admin_count: number;
         last_order_at: Date | null;
+        orders_30d: number;
+        payments_30d: string;
       }[]
     >`
       select t.id, t.slug, t.name, t.active, t.created_at,
@@ -74,7 +78,12 @@ export const platformRoutes: FastifyPluginAsyncZod = async (app) => {
           as staff_count,
         (select count(*)::int from public.profiles p
           where p.tenant_id = t.id and p.active and p.role = 'Administrator') as admin_count,
-        (select max(o.created_at) from public.orders o where o.tenant_id = t.id) as last_order_at
+        (select max(o.created_at) from public.orders o where o.tenant_id = t.id) as last_order_at,
+        (select count(*)::int from public.orders o
+          where o.tenant_id = t.id and o.status <> 'CANCELLED'
+            and o.created_at >= now() - interval '30 days') as orders_30d,
+        (select coalesce(sum(l.amount), 0)::text from public.payments_ledger l
+          where l.tenant_id = t.id and l.created_at >= now() - interval '30 days') as payments_30d
       from public.tenants t
       where t.kind = 'restaurant'
         and (${id ?? null}::uuid is null or t.id = ${id ?? null}::uuid)
@@ -89,6 +98,8 @@ export const platformRoutes: FastifyPluginAsyncZod = async (app) => {
       staffCount: r.staff_count,
       adminCount: r.admin_count,
       lastOrderAt: iso(r.last_order_at),
+      ordersLast30Days: r.orders_30d,
+      paymentsLast30Days: Number(r.payments_30d),
     }));
   }
 
@@ -359,6 +370,277 @@ export const platformRoutes: FastifyPluginAsyncZod = async (app) => {
         });
       }
       app.realtime.disconnectUser(userId);
+      return reply.code(204).send(null);
+    },
+  );
+
+  // Platform-wide totals, the last 30 days day by day, and which restaurants
+  // are busiest or have gone quiet.
+  app.get(
+    "/platform/overview",
+    {
+      preHandler: platformAdminsOnly,
+      schema: {
+        response: {
+          200: z.object({
+            totals: z.object({
+              restaurants: z.number(),
+              active: z.number(),
+              suspended: z.number(),
+              newLast30Days: z.number(),
+              staff: z.number(),
+              openOrders: z.number(),
+              ordersLast30Days: z.number(),
+              paymentsLast30Days: z.number(),
+            }),
+            daily: z.array(
+              z.object({ date: z.string(), orders: z.number(), payments: z.number() }),
+            ),
+            topRestaurants: z.array(restaurantSchema),
+            quietRestaurants: z.array(restaurantSchema),
+          }),
+        },
+      },
+    },
+    async () => {
+      const [restaurants, [totals], daily] = await Promise.all([
+        listRestaurants(),
+        app.sql<{ open_orders: number }[]>`
+          select count(*)::int as open_orders
+          from public.orders o join public.tenants t on t.id = o.tenant_id and t.kind = 'restaurant'
+          where o.status not in ('CLOSED', 'CANCELLED', 'RETURNED')
+        `,
+        app.sql<{ day: string; orders: number; payments: string }[]>`
+          with days as (
+            select generate_series(current_date - 29, current_date, interval '1 day')::date as day
+          ),
+          o as (
+            select o.created_at::date as day, count(*)::int as n
+            from public.orders o join public.tenants t on t.id = o.tenant_id and t.kind = 'restaurant'
+            where o.status <> 'CANCELLED' and o.created_at >= current_date - 29
+            group by 1
+          ),
+          p as (
+            select l.created_at::date as day, sum(l.amount) as amount
+            from public.payments_ledger l
+            join public.tenants t on t.id = l.tenant_id and t.kind = 'restaurant'
+            where l.created_at >= current_date - 29
+            group by 1
+          )
+          select to_char(d.day, 'YYYY-MM-DD') as day, coalesce(o.n, 0)::int as orders,
+                 coalesce(p.amount, 0)::text as payments
+          from days d left join o on o.day = d.day left join p on p.day = d.day
+          order by d.day
+        `,
+      ]);
+      const monthAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+      const fortnightAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
+      const active = restaurants.filter((r) => r.active);
+      return {
+        totals: {
+          restaurants: restaurants.length,
+          active: active.length,
+          suspended: restaurants.length - active.length,
+          newLast30Days: restaurants.filter((r) => Date.parse(r.createdAt) >= monthAgo).length,
+          staff: restaurants.reduce((sum, r) => sum + r.staffCount, 0),
+          openOrders: totals!.open_orders,
+          ordersLast30Days: restaurants.reduce((sum, r) => sum + r.ordersLast30Days, 0),
+          paymentsLast30Days: restaurants.reduce((sum, r) => sum + r.paymentsLast30Days, 0),
+        },
+        daily: daily.map((d) => ({ date: d.day, orders: d.orders, payments: Number(d.payments) })),
+        topRestaurants: [...restaurants]
+          .filter((r) => r.ordersLast30Days > 0 || r.paymentsLast30Days > 0)
+          .sort(
+            (a, b) =>
+              b.paymentsLast30Days - a.paymentsLast30Days ||
+              b.ordersLast30Days - a.ordersLast30Days,
+          )
+          .slice(0, 5),
+        // Active, but no order for two weeks (or never): worth a call.
+        quietRestaurants: active
+          .filter((r) => !r.lastOrderAt || Date.parse(r.lastOrderAt) < fortnightAgo)
+          .slice(0, 10),
+      };
+    },
+  );
+
+  const platformAdminSchema = z.object({
+    id: z.string(),
+    name: z.string(),
+    email: z.string().nullable(),
+    active: z.boolean(),
+    platformOnly: z.boolean(),
+    restaurant: z.object({ slug: z.string(), name: z.string() }).nullable(),
+    lastSignInAt: z.string().nullable(),
+    grantedAt: z.string(),
+  });
+
+  async function listPlatformAdmins() {
+    const rows = await app.sql<
+      {
+        id: string;
+        name: string;
+        email: string | null;
+        active: boolean;
+        kind: string;
+        slug: string;
+        tenant_name: string;
+        last_sign_in_at: Date | null;
+        granted_at: Date;
+      }[]
+    >`
+      select p.id, p.name, coalesce(p.email, u.email) as email, p.active, t.kind, t.slug,
+             t.name as tenant_name, u.last_sign_in_at, pa.created_at as granted_at
+      from public.platform_admins pa
+      join public.profiles p on p.id = pa.user_id
+      join auth.users u on u.id = pa.user_id
+      join public.tenants t on t.id = p.tenant_id
+      order by p.active desc, pa.created_at
+    `;
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      email: r.email,
+      active: r.active,
+      platformOnly: r.kind === "platform",
+      restaurant: r.kind === "platform" ? null : { slug: r.slug, name: r.tenant_name },
+      lastSignInAt: iso(r.last_sign_in_at),
+      grantedAt: iso(r.granted_at)!,
+    }));
+  }
+
+  app.get(
+    "/platform/admins",
+    {
+      preHandler: platformAdminsOnly,
+      schema: { response: { 200: z.object({ admins: z.array(platformAdminSchema) }) } },
+    },
+    async () => ({ admins: await listPlatformAdmins() }),
+  );
+
+  // A new platform-only account (signs in at /admin, belongs to no restaurant).
+  app.post(
+    "/platform/admins",
+    {
+      preHandler: platformAdminsOnly,
+      schema: {
+        body: adminInput,
+        response: { 201: platformAdminSchema, 400: errorSchema, 409: errorSchema },
+      },
+    },
+    async (request, reply) => {
+      const result = await createPlatformAdmin(app.sql, request.body);
+      if (!result.ok) {
+        return reply
+          .code(STATUS[result.error] ?? 400)
+          .send({ error: result.error, message: result.message });
+      }
+      const admin = (await listPlatformAdmins()).find((a) => a.id === result.userId);
+      return reply.code(201).send(admin!);
+    },
+  );
+
+  // Takes platform access away. A platform-only account has nothing else to
+  // do, so it is also deactivated and signed out; a restaurant account keeps
+  // its restaurant role.
+  app.delete(
+    "/platform/admins/:userId",
+    {
+      preHandler: platformAdminsOnly,
+      schema: {
+        params: z.object({ userId: z.string().uuid() }),
+        response: { 204: z.null(), 400: errorSchema, 404: errorSchema },
+      },
+    },
+    async (request, reply) => {
+      const { userId } = request.params;
+      if (userId === request.user.sub) {
+        return reply.code(400).send({
+          error: "own_account",
+          message: "You cannot remove your own platform access.",
+        });
+      }
+      const outcome = await app.sql.begin(async (tx) => {
+        const [target] = await tx<{ kind: string }[]>`
+          select t.kind from public.platform_admins pa
+          join public.profiles p on p.id = pa.user_id
+          join public.tenants t on t.id = p.tenant_id
+          where pa.user_id = ${userId}
+          for update of pa
+        `;
+        if (!target) return "not_found" as const;
+        await tx`delete from public.platform_admins where user_id = ${userId}`;
+        if (target.kind === "platform") {
+          await tx`update public.profiles set active = false, updated_at = now() where id = ${userId}`;
+          await revokeSessions(tx, userId);
+          return "deactivated" as const;
+        }
+        return "revoked" as const;
+      });
+      if (outcome === "not_found") {
+        return reply
+          .code(404)
+          .send({ error: "not_found", message: "Platform administrator not found" });
+      }
+      if (outcome === "deactivated") app.realtime.disconnectUser(userId);
+      return reply.code(204).send(null);
+    },
+  );
+
+  // A platform-only account changes its own password (restaurant accounts do
+  // it in their restaurant, where the POS password lives too).
+  app.post(
+    "/platform/me/password",
+    {
+      preHandler: platformAdminsOnly,
+      schema: {
+        body: z.object({
+          currentPassword: z.string().min(1).max(200),
+          password: z.string().min(8).max(200),
+        }),
+        response: { 204: z.null(), 400: errorSchema, 403: errorSchema },
+      },
+    },
+    async (request, reply) => {
+      const { currentPassword, password } = request.body;
+      if (password === currentPassword) {
+        return reply.code(400).send({
+          error: "same_password",
+          message: "The new password must differ from the current one.",
+        });
+      }
+      const outcome = await app.sql.begin(async (tx) => {
+        const [me] = await tx<{ kind: string; ok: boolean }[]>`
+          select t.kind,
+                 coalesce(u.encrypted_password = extensions.crypt(${currentPassword}, u.encrypted_password), false) as ok
+          from public.profiles p
+          join public.tenants t on t.id = p.tenant_id
+          join auth.users u on u.id = p.id
+          where p.id = ${request.user.sub}
+        `;
+        if (!me || me.kind !== "platform") return "not_platform" as const;
+        if (!me.ok) return "wrong_password" as const;
+        await tx`
+          update auth.users set
+            encrypted_password = extensions.crypt(${password}, extensions.gen_salt('bf', 10)),
+            updated_at = now()
+          where id = ${request.user.sub}
+        `;
+        // Every device signs in again with the new password (the page re-signs in this one).
+        await revokeSessions(tx, request.user.sub);
+        return "ok" as const;
+      });
+      if (outcome === "not_platform") {
+        return reply.code(403).send({
+          error: "restaurant_account",
+          message: "Change this account's password from your restaurant's Staff page.",
+        });
+      }
+      if (outcome === "wrong_password") {
+        return reply
+          .code(400)
+          .send({ error: "wrong_password", message: "The current password is incorrect." });
+      }
       return reply.code(204).send(null);
     },
   );

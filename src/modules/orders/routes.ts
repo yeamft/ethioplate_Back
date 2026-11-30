@@ -1,5 +1,6 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { ALL_WRITER_ROLES } from "../auth/permissions.js";
 import { MANAGER_ROLES } from "../auth/roles.js";
 import { deleteOrder, listLiveOrders, listOrdersPage, upsertOrders } from "./repository.js";
 import { orderRowOutput, orderRowSchema, upsertResultSchema } from "./schema.js";
@@ -84,6 +85,7 @@ export const orderRoutes: FastifyPluginAsyncZod = async (app) => {
   app.put(
     "/orders",
     {
+      preHandler: app.requireRole(...ALL_WRITER_ROLES),
       bodyLimit: BATCH_BODY_LIMIT,
       schema: {
         body: z.object({ rows: z.array(orderRowSchema).min(1).max(200) }),

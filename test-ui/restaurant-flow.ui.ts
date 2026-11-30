@@ -362,10 +362,13 @@ test("platform: a platform admin creates a restaurant from the Restaurants page"
   // The next session refresh carries the platform role.
   await mgr.reload({ waitUntil: "networkidle" });
   await mgr
-    .getByRole("link", { name: /Restaurants/ })
+    .getByRole("link", { name: /^Platform$/ })
     .first()
     .click();
   await mgr.waitForURL(/\/app\/platform/);
+  // The console opens on its overview; restaurants are one section of it.
+  await mgr.getByRole("link", { name: "Restaurants", exact: true }).first().click();
+  await mgr.waitForURL(/\/app\/platform\/restaurants/);
   await mgr.getByRole("button", { name: /New restaurant/ }).click();
   await mgr.getByLabel("Restaurant name", { exact: true }).fill(GRILL.name);
   // The code is suggested from the name.
@@ -456,10 +459,11 @@ test("/admin: a platform administrator manages restaurants, and only that", asyn
   await admin.goto(`${WEB}/app/pos`);
   await admin.waitForURL(/\/app\/platform/, { timeout: 15_000 });
 
-  // Reset the restaurant owner's password from the restaurant's details.
-  const card = admin.locator(".surface-card", { hasText: GRILL.slug });
-  await card.getByRole("button", { name: /Details/ }).click();
-  const owner = card.locator("div.px-3", { hasText: `owner-${tag}@grill.test` });
+  // Reset the restaurant owner's password from the restaurant's page.
+  await admin.getByRole("link", { name: "Restaurants", exact: true }).first().click();
+  await admin.getByRole("link", { name: GRILL.name, exact: true }).click();
+  await admin.waitForURL(/\/app\/platform\/restaurants\/[0-9a-f-]+/);
+  const owner = admin.locator("div.px-3", { hasText: `owner-${tag}@grill.test` });
   await owner.getByRole("button", { name: /Reset password/ }).click();
   await owner.getByLabel("New password").fill(`grill-new-${tag}`);
   await owner.getByRole("button", { name: /^Save$/ }).click();

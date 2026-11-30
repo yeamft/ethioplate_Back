@@ -279,4 +279,124 @@ describe("platform-only administrators (/admin)", () => {
     });
     assert.equal(wrong.statusCode, 404);
   });
+
+  test("overview totals the platform and lists busy and quiet restaurants", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/platform/overview",
+      headers: auth(adminToken),
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    const body = res.json();
+    assert.equal(body.daily.length, 30);
+    assert.ok(body.totals.restaurants >= 2);
+    assert.equal(body.totals.active + body.totals.suspended, body.totals.restaurants);
+    const slugs = [...body.topRestaurants, ...body.quietRestaurants].map(
+      (r: { slug: string }) => r.slug,
+    );
+    assert.equal(slugs.includes("platform"), false);
+    assert.ok(
+      body.quietRestaurants.some((r: { slug: string }) => r.slug === "addis-grill"),
+      "a restaurant with no orders yet is quiet",
+    );
+
+    const plain = await app.inject({
+      method: "GET",
+      url: "/platform/overview",
+      headers: auth(plainToken),
+    });
+    assert.equal(plain.statusCode, 403);
+  });
+
+  test("adds and removes platform administrators, never itself", async () => {
+    const added = await app.inject({
+      method: "POST",
+      url: "/platform/admins",
+      headers: auth(adminToken),
+      payload: { email: "second@ethioplate.test", name: "Second Ops", password: "second-ops-1" },
+    });
+    assert.equal(added.statusCode, 201, added.body);
+    assert.equal(added.json().platformOnly, true);
+    const secondId = added.json().id;
+    const secondToken = await accessTokenFor(app, "second@ethioplate.test", "second-ops-1");
+
+    const dup = await app.inject({
+      method: "POST",
+      url: "/platform/admins",
+      headers: auth(adminToken),
+      payload: { email: "second@ethioplate.test", name: "Again", password: "second-ops-1" },
+    });
+    assert.equal(dup.statusCode, 409);
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/platform/admins",
+      headers: auth(adminToken),
+    });
+    const admins = list.json().admins as {
+      email: string;
+      platformOnly: boolean;
+      restaurant: { slug: string } | null;
+    }[];
+    assert.ok(admins.some((a) => a.email === "second@ethioplate.test" && a.platformOnly));
+    assert.ok(
+      admins.some((a) => a.email === "manager@example.com" && a.restaurant?.slug === "default"),
+    );
+
+    const meRes = await app.inject({ method: "GET", url: "/auth/me", headers: auth(adminToken) });
+    const self = await app.inject({
+      method: "DELETE",
+      url: `/platform/admins/${meRes.json().id}`,
+      headers: auth(adminToken),
+    });
+    assert.equal(self.statusCode, 400);
+
+    const removed = await app.inject({
+      method: "DELETE",
+      url: `/platform/admins/${secondId}`,
+      headers: auth(adminToken),
+    });
+    assert.equal(removed.statusCode, 204, removed.body);
+    const after = await app.inject({
+      method: "GET",
+      url: "/platform/restaurants",
+      headers: auth(secondToken),
+    });
+    assert.notEqual(after.statusCode, 200, "a removed platform-only account loses access at once");
+    const login = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: { email: "second@ethioplate.test", password: "second-ops-1" },
+    });
+    assert.notEqual(login.statusCode, 200, "and cannot sign in again");
+  });
+
+  test("a platform-only account changes its own password", async () => {
+    const wrong = await app.inject({
+      method: "POST",
+      url: "/platform/me/password",
+      headers: auth(adminToken),
+      payload: { currentPassword: "not-it-123", password: "platform-ops-2" },
+    });
+    assert.equal(wrong.statusCode, 400);
+    assert.equal(wrong.json().error, "wrong_password");
+
+    const ok = await app.inject({
+      method: "POST",
+      url: "/platform/me/password",
+      headers: auth(adminToken),
+      payload: { currentPassword: "platform-ops-1", password: "platform-ops-2" },
+    });
+    assert.equal(ok.statusCode, 204, ok.body);
+    adminToken = await accessTokenFor(app, "ops@ethioplate.test", "platform-ops-2");
+
+    // A restaurant account with platform access changes it in its restaurant.
+    const restaurantAccount = await app.inject({
+      method: "POST",
+      url: "/platform/me/password",
+      headers: auth(platformToken),
+      payload: { currentPassword: "manager123", password: "manager-new-1" },
+    });
+    assert.equal(restaurantAccount.statusCode, 403);
+  });
 });
