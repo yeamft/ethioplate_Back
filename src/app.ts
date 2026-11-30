@@ -22,6 +22,17 @@ import { registerAuth } from "./plugins/auth.js";
 import { registerDb } from "./plugins/db.js";
 import { healthRoutes } from "./routes/health.js";
 import { registerRealtime } from "./realtime/index.js";
+import { createRequire } from "node:module";
+
+/** pino-pretty is a devDependency; production images prune it. */
+function hasPinoPretty(): boolean {
+  try {
+    createRequire(import.meta.url).resolve("pino-pretty");
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export type BuildAppOptions = {
   env: Pick<
@@ -49,7 +60,7 @@ export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }: 
     logger: logger ?? {
       level: env.LOG_LEVEL,
       transport:
-        env.NODE_ENV === "development"
+        env.NODE_ENV === "development" && hasPinoPretty()
           ? { target: "pino-pretty", options: { singleLine: true } }
           : undefined,
       redact: ["req.headers.authorization", "req.headers.cookie", 'res.headers["set-cookie"]'],
