@@ -194,6 +194,69 @@ describe("gateway agent", () => {
       ],
     );
   });
+
+  test("completing can claim the next job in the same call", async () => {
+    await drainQueue();
+    const first = (await enqueue(waiter, "batch-1")).json().job;
+    const second = (await enqueue(waiter, "batch-2")).json().job;
+
+    await claim();
+    await post(cashier, `/print/jobs/${first.id}/printing`);
+    const done = await post(cashier, `/print/jobs/${first.id}/complete`, {
+      claimNext: true,
+      workerId: "laptop",
+    });
+    assert.equal(done.statusCode, 200, done.body);
+    assert.equal(done.json().job.status, "PRINTED");
+    assert.equal(done.json().next.id, second.id);
+    assert.equal(done.json().next.status, "CLAIMED");
+
+    await post(cashier, `/print/jobs/${second.id}/printing`);
+    const last = await post(cashier, `/print/jobs/${second.id}/complete`, { claimNext: true });
+    assert.equal(last.json().next, null, "queue is empty");
+  });
+
+  test("a job that never reached the printer goes back to the queue without using an attempt", async () => {
+    await drainQueue();
+    const job = (await enqueue(waiter, "printer-off")).json().job;
+    await testDb.sql`update public.print_jobs set max_attempts = 1 where id = ${job.id}`;
+
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await claim()).json().job.id, job.id);
+      const res = await post(cashier, `/print/jobs/${job.id}/fail`, {
+        error: "Printer offline",
+        notPrinted: true,
+      });
+      assert.equal(res.json().job.status, "QUEUED", "an outage never fails the ticket");
+      assert.equal(res.json().job.attempt_count, 0);
+    }
+    assert.equal((await post(cashier, `/print/jobs/${job.id}/fail`, {})).statusCode, 409);
+  });
+
+  test("abandoned claims are requeued; abandoned prints are failed for review", async () => {
+    await drainQueue();
+    const lost = (await enqueue(waiter, "lost-claim")).json().job;
+    const midPrint = (await enqueue(waiter, "mid-print")).json().job;
+    await claim();
+    await claim();
+    await post(cashier, `/print/jobs/${midPrint.id}/printing`);
+    await testDb.sql`
+      update public.print_jobs
+      set claimed_at = now() - interval '10 minutes', updated_at = now() - interval '10 minutes'
+      where id in ${testDb.sql([lost.id, midPrint.id])}
+    `;
+
+    const reclaimed = (await claim()).json().job;
+    assert.equal(reclaimed.id, lost.id, "the lost claim is handed out again");
+    assert.equal(reclaimed.attempt_count, 1, "the lost attempt was refunded");
+
+    const [abandoned] = await testDb.sql<{ status: string; error_message: string }[]>`
+      select status, error_message from public.print_jobs where id = ${midPrint.id}
+    `;
+    assert.equal(abandoned!.status, "FAILED");
+    assert.equal(abandoned!.error_message, "UNCERTAIN_STATE_NEEDS_REVIEW");
+    await post(cashier, `/print/jobs/${lost.id}/complete`);
+  });
 });
 
 describe("retries and reprints", () => {

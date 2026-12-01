@@ -74,7 +74,14 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRoutesOptions> = async (app, 
     });
 
   const clearRefreshCookie = (reply: FastifyReply) =>
-    reply.clearCookie(REFRESH_COOKIE, { path: "/auth" });
+    // Same attributes as when set: a cross-site (SameSite=None) cookie can only be
+    // cleared by a Set-Cookie that is itself SameSite=None; Secure.
+    reply.clearCookie(REFRESH_COOKIE, {
+      httpOnly: true,
+      secure: opts.cookieSecure,
+      sameSite: opts.cookieSameSite,
+      path: "/auth",
+    });
 
   async function issueRefreshToken(
     sql: Queryable,

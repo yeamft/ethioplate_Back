@@ -205,6 +205,42 @@ export async function reprintJob(
   return result.job;
 }
 
+/** A claim whose response never reached the agent (it never started printing). */
+export const STALE_CLAIM_SECONDS = 60;
+/** A job left PRINTING this long is assumed abandoned mid-print (agent crashed). */
+export const STALE_PRINTING_SECONDS = 180;
+export const UNCERTAIN_ERROR = "UNCERTAIN_STATE_NEEDS_REVIEW";
+
+/**
+ * Jobs abandoned by a crashed or disconnected agent would otherwise sit in
+ * CLAIMED/PRINTING forever. CLAIMED jobs never reached the printer, so they go
+ * back to the queue (the lost attempt is refunded). PRINTING jobs may have
+ * printed, so they are FAILED for the cashier to review instead of reprinted blindly.
+ */
+async function recoverStaleJobs(sql: Queryable, tenantId: string, gatewayId: string) {
+  const requeued = await sql<PrintJobRow[]>`
+    update public.print_jobs set
+      status = 'QUEUED', claimed_by = null, claimed_at = null,
+      attempt_count = greatest(attempt_count - 1, 0), updated_at = now()
+    where tenant_id = ${tenantId} and gateway_id = ${gatewayId} and status = 'CLAIMED'
+      and claimed_at < now() - make_interval(secs => ${STALE_CLAIM_SECONDS})
+    returning *
+  `;
+  for (const job of requeued) {
+    await addEvent(sql, tenantId, job, "PRINT_CLAIM_EXPIRED", null, "Claim expired; requeued");
+  }
+  const abandoned = await sql<PrintJobRow[]>`
+    update public.print_jobs set
+      status = 'FAILED', failed_at = now(), error_message = ${UNCERTAIN_ERROR}, updated_at = now()
+    where tenant_id = ${tenantId} and gateway_id = ${gatewayId} and status = 'PRINTING'
+      and updated_at < now() - make_interval(secs => ${STALE_PRINTING_SECONDS})
+    returning *
+  `;
+  for (const job of abandoned) {
+    await addEvent(sql, tenantId, job, "PRINT_FAILED", null, "Abandoned while printing");
+  }
+}
+
 /** Oldest queued job for the gateway, claimed atomically (concurrent workers never share a job). */
 export async function claimNextJob(
   sql: Queryable,
@@ -212,6 +248,7 @@ export async function claimNextJob(
   gatewayId: string,
   worker: string,
 ) {
+  await recoverStaleJobs(sql, tenantId, gatewayId);
   const [next] = await sql<{ id: string }[]>`
     select id from public.print_jobs
     where tenant_id = ${tenantId} and gateway_id = ${gatewayId} and status = 'QUEUED'
@@ -274,17 +311,26 @@ export async function completeJob(sql: Queryable, tenantId: string, id: string) 
   return job;
 }
 
-/** With `requeue`, the job goes back to the queue until it has used all its attempts. */
+/**
+ * With `requeue`, the job goes back to the queue until it has used all its attempts.
+ * With `notPrinted` (the agent never reached the printer, e.g. it is switched
+ * off), the job goes back to the queue and the attempt is refunded, so an outage
+ * never burns through attempts or fails tickets that can still print.
+ */
 export async function failJob(
   sql: Queryable,
   tenantId: string,
   id: string,
   error: string | null,
   requeue: boolean,
+  notPrinted = false,
 ) {
   const current = await getJob(sql, tenantId, id, true);
   if (!current) return null;
-  const next = requeue && current.attempt_count < current.max_attempts ? "QUEUED" : "FAILED";
+  if (!["CLAIMED", "PRINTING"].includes(current.status)) return null;
+  const next =
+    notPrinted || (requeue && current.attempt_count < current.max_attempts) ? "QUEUED" : "FAILED";
+  const refund = notPrinted ? 1 : 0;
   const message = error?.trim() || null;
   const [job] = await sql<PrintJobRow[]>`
     update public.print_jobs set
@@ -293,6 +339,7 @@ export async function failJob(
       error_message = coalesce(${message}, error_message),
       claimed_by = case when ${next} = 'QUEUED' then null else claimed_by end,
       claimed_at = case when ${next} = 'QUEUED' then null else claimed_at end,
+      attempt_count = greatest(attempt_count - ${refund}, 0),
       updated_at = now()
     where tenant_id = ${tenantId} and id = ${id}
     returning *
@@ -301,10 +348,10 @@ export async function failJob(
     sql,
     tenantId,
     job!,
-    next === "QUEUED" ? "PRINT_RETRIED" : "PRINT_FAILED",
+    notPrinted ? "PRINT_DEFERRED" : next === "QUEUED" ? "PRINT_RETRIED" : "PRINT_FAILED",
     current.claimed_by,
     message,
-    { requeue, attempt_count: current.attempt_count },
+    { requeue, not_printed: notPrinted, attempt_count: current.attempt_count },
   );
   return job!;
 }
@@ -387,6 +434,9 @@ export async function heartbeat(
   status?: string,
   printerStatus?: string,
 ) {
+  const [before] = await sql<{ status: string }[]>`
+    select status from public.print_gateways where tenant_id = ${tenantId} and code = ${code}
+  `;
   const [gateway] = await sql`
     update public.print_gateways set
       status = ${normalizeStatus(status)}, last_seen_at = now(),
@@ -395,12 +445,20 @@ export async function heartbeat(
     returning *
   `;
   if (!gateway) return null;
+  const [printerBefore] = await sql<{ status: string }[]>`
+    select status from public.printers
+    where tenant_id = ${tenantId} and gateway_id = ${gateway.id as string}
+    order by created_at limit 1
+  `;
   await sql`
     update public.printers set
       status = ${normalizeStatus(printerStatus)}, last_seen_at = now(), updated_at = now()
     where tenant_id = ${tenantId} and gateway_id = ${gateway.id as string}
   `;
-  return gateway;
+  const changed =
+    before?.status !== gateway.status ||
+    (printerBefore !== undefined && printerBefore.status !== normalizeStatus(printerStatus));
+  return { gateway, changed };
 }
 
 export async function queueStats(sql: Queryable, tenantId: string, gatewayId: string) {

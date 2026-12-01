@@ -94,10 +94,30 @@ export type OrderRowInput = z.infer<typeof orderRowSchema>;
 
 export const ORDER_WRITABLE_COLUMNS = Object.keys(orderRowSchema.shape);
 
+/**
+ * A row as saved by a device: the order plus the version its edit was based on
+ * (0 = new order). The version is checked, never written; the database bumps it.
+ */
+export const orderSaveRowSchema = orderRowSchema.extend({
+  version: z.number().int().min(0).optional(),
+});
+
 /** Rows are returned as stored; numeric columns arrive as strings (frontend accepts both). */
 export const orderRowOutput = z.record(z.string(), z.unknown());
 
 export const upsertResultSchema = z.object({
   saved: z.array(z.string()),
   rejected: z.array(z.string()),
+  /** Server-assigned numbers for orders created by this request, by id. */
+  orderNos: z.record(z.string(), z.string()).optional(),
+});
+
+export const orderSaveResultSchema = upsertResultSchema.extend({
+  orderNos: z.record(z.string(), z.string()),
+  /** New version of each saved order, by id. */
+  versions: z.record(z.string(), z.number()),
+  /** Current rows of orders that changed since the device's version (not written). */
+  conflicts: z.array(z.record(z.string(), z.unknown())),
+  /** Orders that no longer exist (deleted); the device should drop them. */
+  gone: z.array(z.string()),
 });

@@ -33,7 +33,13 @@ const LIVE_TABLES = {
   menu_categories: { key: "name" },
   payments_ledger: { key: "id" },
   sales_records: { key: "id" },
-  print_jobs: { key: "id" },
+  // Clients and the agent only need ids/status from a push (they refetch or
+  // claim for details), so ticket text is not broadcast to every device.
+  print_jobs: {
+    key: "id",
+    select:
+      "tenant_id, id, order_id, printer_id, gateway_id, job_type, status, attempt_count, max_attempts, requested_by, claimed_by, claimed_at, printed_at, failed_at, error_message, reprint_of, reprint_reason, created_at, updated_at",
+  },
   print_gateways: { key: "id" },
   // QR guest orders: staff see them the moment a guest sends one. The guest's
   // token hash never leaves the server.

@@ -317,6 +317,49 @@ test("POS: the order reaches the database and the stations screen on another dev
   );
 });
 
+test("stations: an edit to an existing order is saved and reaches the other device live", async () => {
+  // Both devices watch the stations screen; the kitchen (mgr) accepts the ticket.
+  await pos.goto(`${WEB}/app/kds`, { waitUntil: "networkidle" });
+  await waitFor(
+    async () => (await pos.getByText(NAMES.item).count()) > 0,
+    15_000,
+    "the order on the second stations screen",
+  );
+  const before = await apiGet<{ rows: { id: string; version: string; items: unknown }[] }>(
+    "/orders/live",
+  );
+  const order = before.rows.find((r) => JSON.stringify(r.items).includes(NAMES.item))!;
+  assert.ok(order, "the order exists");
+
+  await mgr
+    .getByRole("button", { name: /Accept order/ })
+    .first()
+    .click();
+
+  await waitFor(
+    async () => {
+      const { rows } = await apiGet<{
+        rows: { id: string; version: string; station_tickets: { status: string }[] }[];
+      }>("/orders/live");
+      const row = rows.find((r) => r.id === order.id);
+      return Boolean(
+        row &&
+        Number(row.version) > Number(order.version) &&
+        row.station_tickets.some((t) => t.status !== "NEW"),
+      );
+    },
+    15_000,
+    "the accepted ticket in the database",
+  );
+
+  // No reload on the other device: the change arrives over the live connection.
+  await waitFor(
+    async () => (await pos.getByText(/Accepted · 1/).count()) > 0,
+    15_000,
+    "the accepted ticket on the other device",
+  );
+});
+
 test("settings: a change reaches the database and the other device live", async () => {
   const prefix = `R${tag}`;
   await mgr.goto(`${WEB}/app`, { waitUntil: "networkidle" });

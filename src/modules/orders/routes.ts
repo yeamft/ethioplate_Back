@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ALL_WRITER_ROLES } from "../auth/permissions.js";
 import { MANAGER_ROLES } from "../auth/roles.js";
 import { deleteOrder, listLiveOrders, listOrdersPage, upsertOrders } from "./repository.js";
-import { orderRowOutput, orderRowSchema, upsertResultSchema } from "./schema.js";
+import { orderRowOutput, orderSaveResultSchema, orderSaveRowSchema } from "./schema.js";
 
 const errorSchema = z.object({ error: z.string(), message: z.string() });
 const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD");
@@ -88,18 +88,24 @@ export const orderRoutes: FastifyPluginAsyncZod = async (app) => {
       preHandler: app.requireRole(...ALL_WRITER_ROLES),
       bodyLimit: BATCH_BODY_LIMIT,
       schema: {
-        body: z.object({ rows: z.array(orderRowSchema).min(1).max(200) }),
-        response: { 200: upsertResultSchema, 409: upsertResultSchema.extend(errorSchema.shape) },
+        body: z.object({ rows: z.array(orderSaveRowSchema).min(1).max(200) }),
+        response: {
+          200: orderSaveResultSchema,
+          409: orderSaveResultSchema.extend(errorSchema.shape),
+        },
       },
     },
     async (request, reply) => {
-      const result = await upsertOrders(
-        app.sql,
-        request.user.tid,
-        request.user.sub,
-        request.body.rows,
+      const result = await app.sql.begin((tx) =>
+        upsertOrders(tx, request.user.tid, request.user.sub, request.body.rows),
       );
       void app.realtime.rowsChanged(request.user.tid, "orders", result.saved);
+      if (result.conflicts.length > 0) {
+        request.log.info(
+          { conflicts: result.conflicts.map((row) => row.id) },
+          "orders changed on another device; returned for merge",
+        );
+      }
       if (result.rejected.length > 0) {
         request.log.warn(
           { rejected: result.rejected },

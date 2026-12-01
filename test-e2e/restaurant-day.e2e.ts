@@ -19,6 +19,7 @@ let pos: typeof import("../../client/src/lib/backend/pos-backend.ts");
 let staff: typeof import("../../client/src/lib/backend/auth.ts");
 let realtime: typeof import("../../client/src/lib/backend/realtime.ts");
 let print: typeof import("../../client/src/lib/print-jobs.ts");
+let merge: typeof import("../../client/src/lib/order-merge.ts");
 
 const today = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10); // Addis date
 
@@ -41,6 +42,7 @@ before(async () => {
   staff = await import("../../client/src/lib/backend/auth.ts");
   realtime = await import("../../client/src/lib/backend/realtime.ts");
   print = await import("../../client/src/lib/print-jobs.ts");
+  merge = await import("../../client/src/lib/order-merge.ts");
 });
 
 after(async () => {
@@ -151,6 +153,67 @@ test("a waiter places an order and it is pushed live", async () => {
     staff.deactivateStaff("00000000-0000-4000-8000-000000000999"),
     (e: Error & { status?: number }) => e.status === 403,
   );
+});
+
+test("two devices edit one order at once: both edits are kept and pushed live", async () => {
+  await http.signInWithStaffPassword("waiter-111");
+  const seen: Record<string, unknown>[] = [];
+  const off = realtime.subscribeDbChanges((c) => {
+    if (c.table === "orders" && c.row?.id === "o-day-001") seen.push(c.row);
+  });
+  await new Promise((r) => setTimeout(r, 300)); // socket handshake
+
+  const base = (await pos.loadBackendSnapshot({ only: ["orders"] }))!.orders!.find(
+    (o) => o.id === "o-day-001",
+  )!;
+  assert.ok(base.version && base.version > 0, "orders carry their server version");
+  const onBase = () => base.version;
+
+  // Waiter's phone adds a line; the cashier's till sets the guest name. Both
+  // started from the same copy.
+  const waiterEdit = {
+    ...base,
+    items: [
+      ...base.items,
+      {
+        lineId: "shiro-1",
+        menuItemId: "shiro",
+        name: "Shiro",
+        qty: 1,
+        unitPrice: 200,
+        station: "Kitchen",
+      },
+    ],
+    total: base.total + 200,
+  } as typeof base;
+  const cashierEdit = { ...base, customerName: "Hana" };
+
+  const first = await pos.syncBackendOrders([waiterEdit], onBase);
+  assert.deepEqual(first.saved, ["o-day-001"]);
+
+  const second = await pos.syncBackendOrders([cashierEdit], onBase);
+  assert.deepEqual(second.saved, [], "a stale edit is not written over the waiter's");
+  assert.equal(second.conflicts.length, 1);
+
+  // The till merges its edit onto the current copy and saves again.
+  const current = second.conflicts[0]!;
+  const merged = merge.mergeOrder3(base, cashierEdit, current);
+  const third = await pos.syncBackendOrders([merged], () => current.version);
+  assert.deepEqual(third.saved, ["o-day-001"]);
+
+  const final = (await pos.loadBackendSnapshot({ only: ["orders"] }))!.orders!.find(
+    (o) => o.id === "o-day-001",
+  )!;
+  assert.equal(final.customerName, "Hana");
+  assert.ok(final.items.some((l) => l.lineId === "shiro-1"));
+  assert.equal(final.total, base.total + 200);
+  assert.equal(final.version, base.version! + 2);
+
+  // Every other device got the final copy live.
+  await until(() =>
+    seen.some((row) => Number(row.version) === final.version && row.customer_name === "Hana"),
+  );
+  off();
 });
 
 test("the cashier takes payment, closes the order and prints the receipt", async () => {

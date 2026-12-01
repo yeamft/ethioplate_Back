@@ -113,7 +113,11 @@ describe("orders", () => {
   test("upsert stores rows for the caller's tenant and the live snapshot returns them", async () => {
     const res = await putOrders(waiterToken, [orderRow("o-1"), orderRow("o-2", { ref: "T2" })]);
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.json(), { saved: ["o-1", "o-2"], rejected: [] });
+    const body = res.json();
+    assert.deepEqual(body.saved, ["o-1", "o-2"]);
+    assert.deepEqual(body.rejected, []);
+    assert.deepEqual(body.conflicts, []);
+    assert.deepEqual(body.versions, { "o-1": 1, "o-2": 1 }, "new orders start at version 1");
 
     const live = await getLive(waiterToken);
     const o1 = live.find((r) => r.id === "o-1");
@@ -136,7 +140,7 @@ describe("orders", () => {
         status: "READY TO SERVE",
       },
     ]);
-    assert.equal(res.statusCode, 200);
+    assert.equal(res.statusCode, 200, res.body);
     const o1 = (await getLive(waiterToken)).find((r) => r.id === "o-1")!;
     assert.equal(o1.status, "READY TO SERVE");
     assert.deepEqual(o1.items, [{ id: "line-1", name: "Tibs", qty: 2, price: 450 }]);
@@ -242,6 +246,133 @@ describe("orders", () => {
     const ids1 = body.rows.map((r: { id: string }) => r.id);
     const ids2 = page2.json().rows.map((r: { id: string }) => r.id);
     assert.equal(ids1.filter((id: string) => ids2.includes(id)).length, 0, "pages do not overlap");
+  });
+
+  test("the server numbers new orders; concurrent waiters never share a number", async () => {
+    // Two phones that both think the next number is ORD-1001.
+    const [a, b] = await Promise.all([
+      putOrders(waiterToken, [orderRow("num-a", { order_no: "ORD-1001" })]),
+      putOrders(managerToken, [orderRow("num-b", { order_no: "ORD-1001" })]),
+    ]);
+    assert.equal(a.statusCode, 200, a.body);
+    assert.equal(b.statusCode, 200, b.body);
+    const noA = a.json().orderNos["num-a"];
+    const noB = b.json().orderNos["num-b"];
+    assert.match(noA, /^ORD-\d{4,}$/);
+    assert.match(noB, /^ORD-\d{4,}$/);
+    assert.notEqual(noA, noB);
+
+    // Later saves keep the number, whatever the device sends.
+    const again = await putOrders(waiterToken, [
+      orderRow("num-a", { order_no: "ORD-9999", status: "READY TO SERVE" }),
+    ]);
+    assert.deepEqual(again.json().orderNos, {});
+    const [stored] = await testDb.sql<{ order_no: string; status: string }[]>`
+      select order_no, status from public.orders where id = 'num-a'
+    `;
+    assert.equal(stored!.order_no, noA);
+    assert.equal(stored!.status, "READY TO SERVE");
+  });
+
+  test("each restaurant has its own order number sequence", async () => {
+    const no = (res: { json: () => { orderNos: Record<string, string> } }, id: string) =>
+      Number(res.json().orderNos[id]!.slice(4));
+    const theirs1 = no(
+      await putOrders(otherTenantToken, [orderRow("seq-theirs-1")]),
+      "seq-theirs-1",
+    );
+    // Orders in this restaurant do not consume the other restaurant's numbers.
+    await putOrders(managerToken, [orderRow("seq-mine-1"), orderRow("seq-mine-2")]);
+    const theirs2 = no(
+      await putOrders(otherTenantToken, [orderRow("seq-theirs-2")]),
+      "seq-theirs-2",
+    );
+    assert.equal(theirs2, theirs1 + 1);
+    assert.ok(theirs1 < 1010, "a new restaurant starts near 1001");
+  });
+
+  test("each update bumps the version; a stale version is returned as a conflict, not written", async () => {
+    const created = await putOrders(waiterToken, [orderRow("v-1", { version: 0 })]);
+    assert.equal(created.statusCode, 200, created.body);
+    assert.equal(created.json().versions["v-1"], 1);
+
+    // Waiter adds a line based on version 1.
+    const waiter = await putOrders(waiterToken, [
+      orderRow("v-1", {
+        version: 1,
+        items: [
+          { name: "Tibs", qty: 2 },
+          { name: "Shiro", qty: 1 },
+        ],
+        total: 1100,
+      }),
+    ]);
+    assert.equal(waiter.statusCode, 200, waiter.body);
+    assert.deepEqual(waiter.json().versions, { "v-1": 2 });
+
+    // Cashier's discount was also based on version 1: refused, current row returned.
+    const cashier = await putOrders(managerToken, [orderRow("v-1", { version: 1, total: 800 })]);
+    assert.equal(cashier.statusCode, 200, cashier.body);
+    const body = cashier.json();
+    assert.deepEqual(body.saved, []);
+    assert.equal(body.conflicts.length, 1);
+    assert.equal(body.conflicts[0].id, "v-1");
+    assert.equal(Number(body.conflicts[0].version), 2);
+    assert.equal(body.conflicts[0].items.length, 2, "conflict carries the waiter's line");
+
+    const [stored] = await testDb.sql<{ total: string; version: string }[]>`
+      select total, version from public.orders where id = 'v-1'
+    `;
+    assert.equal(Number(stored!.total), 1100, "the waiter's change was not overwritten");
+    assert.equal(Number(stored!.version), 2);
+
+    // After merging, the cashier resends on version 2 and it is saved.
+    const retry = await putOrders(managerToken, [orderRow("v-1", { version: 2, total: 1000 })]);
+    assert.deepEqual(retry.json().versions, { "v-1": 3 });
+  });
+
+  test("a new order (version 0) whose id already exists is a conflict", async () => {
+    await putOrders(waiterToken, [orderRow("v-new", { version: 0 })]);
+    const again = await putOrders(managerToken, [orderRow("v-new", { version: 0, total: 1 })]);
+    assert.deepEqual(again.json().saved, []);
+    assert.equal(again.json().conflicts[0].id, "v-new");
+    assert.deepEqual(again.json().orderNos, {}, "no second number is reserved");
+  });
+
+  test("concurrent saves of one order on the same version: exactly one wins", async () => {
+    await putOrders(waiterToken, [orderRow("v-race", { version: 0 })]);
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        putOrders(i % 2 ? managerToken : waiterToken, [
+          orderRow("v-race", { version: 1, total: 100 + i }),
+        ]),
+      ),
+    );
+    const winners = results.filter((r) => r.json().saved.includes("v-race"));
+    const losers = results.filter((r) => r.json().conflicts.length === 1);
+    assert.equal(winners.length, 1);
+    assert.equal(losers.length, 7);
+    const [stored] = await testDb.sql<{ version: string }[]>`
+      select version from public.orders where id = 'v-race'
+    `;
+    assert.equal(Number(stored!.version), 2);
+  });
+
+  test("an edit to an order that was deleted is reported as gone, not recreated", async () => {
+    await putOrders(waiterToken, [orderRow("v-gone", { version: 0 })]);
+    await app.inject({ method: "DELETE", url: "/orders/v-gone", headers: auth(managerToken) });
+    const stale = await putOrders(waiterToken, [orderRow("v-gone", { version: 1, total: 5 })]);
+    assert.deepEqual(stale.json().gone, ["v-gone"]);
+    assert.deepEqual(stale.json().saved, []);
+    const rows = await testDb.sql`select id from public.orders where id = 'v-gone'`;
+    assert.equal(rows.length, 0);
+  });
+
+  test("rows without a version are written unconditionally (imports, repair)", async () => {
+    await putOrders(waiterToken, [orderRow("v-legacy")]);
+    const res = await putOrders(managerToken, [orderRow("v-legacy", { total: 7 })]);
+    assert.deepEqual(res.json().saved, ["v-legacy"]);
+    assert.equal(res.json().versions["v-legacy"], 2);
   });
 
   test("only managers can delete, and only within their tenant", async () => {
