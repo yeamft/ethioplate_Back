@@ -72,6 +72,7 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRoutesOptions> = async (app, 
       path: "/auth",
       maxAge: Math.floor(refreshTtlMs / 1000),
     });
+    // new
 
   const clearRefreshCookie = (reply: FastifyReply) =>
     // Same attributes as when set: a cross-site (SameSite=None) cookie can only be
