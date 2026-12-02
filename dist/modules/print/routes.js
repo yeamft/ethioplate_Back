@@ -193,14 +193,19 @@ export const printRoutes = async (app) => {
             response: { 200: z.object({ gateway: row }), 404: errorSchema },
         },
     }, async (request, reply) => {
-        const gateway = await heartbeat(app.sql, request.user.tid, request.params.code, request.user.sub, request.body.status, request.body.printerStatus);
-        if (!gateway) {
+        const result = await app.sql.begin((tx) => heartbeat(tx, request.user.tid, request.params.code, request.user.sub, request.body.status, request.body.printerStatus));
+        if (!result) {
             return reply.code(404).send({
                 error: "unknown_gateway",
                 message: `Unknown gateway code ${request.params.code}`,
             });
         }
-        void app.realtime.rowsChanged(request.user.tid, "print_gateways", [gateway.id]);
+        // Routine heartbeats only bump last_seen_at; clients poll for that. Pushing
+        // every one would make every device refetch the queue twice a minute.
+        const { gateway, changed } = result;
+        if (changed) {
+            void app.realtime.rowsChanged(request.user.tid, "print_gateways", [gateway.id]);
+        }
         return { gateway };
     });
     app.post("/print/gateways/:code/claim", {
@@ -225,13 +230,19 @@ export const printRoutes = async (app) => {
             pushJob(tenantId, job.id);
         return { job };
     });
+    const transitionBody = z
+        .object({
+        error: z.string().max(2000).optional(),
+        requeue: z.boolean().default(false),
+        /** fail: the printer was never reached, so the job is safe to print later. */
+        notPrinted: z.boolean().default(false),
+    })
+        .default({ requeue: false, notPrinted: false });
     const transitionRoute = (path, run) => app.post(`/print/jobs/:id/${path}`, {
         preHandler: operators,
         schema: {
             params: jobParams,
-            body: z
-                .object({ error: z.string().max(2000).optional(), requeue: z.boolean().default(false) })
-                .default({ requeue: false }),
+            body: transitionBody,
             response: { 200: jobResponse, 409: errorSchema },
         },
     }, async (request, reply) => {
@@ -246,7 +257,41 @@ export const printRoutes = async (app) => {
         return { job: job };
     });
     transitionRoute("printing", (tenantId, id) => app.sql.begin((tx) => markPrinting(tx, tenantId, id)));
-    transitionRoute("complete", (tenantId, id) => app.sql.begin((tx) => completeJob(tx, tenantId, id)));
-    transitionRoute("fail", (tenantId, id, body) => app.sql.begin((tx) => failJob(tx, tenantId, id, body.error ?? null, body.requeue ?? false)));
+    transitionRoute("fail", (tenantId, id, body) => app.sql.begin((tx) => failJob(tx, tenantId, id, body.error ?? null, body.requeue, body.notPrinted)));
+    // Completing also claims the gateway's next job when asked, so a busy agent
+    // needs two round trips per ticket (printing, complete+claim) instead of four.
+    app.post("/print/jobs/:id/complete", {
+        preHandler: operators,
+        schema: {
+            params: jobParams,
+            body: z
+                .object({
+                claimNext: z.boolean().default(false),
+                workerId: z.string().trim().max(200).optional(),
+            })
+                .default({ claimNext: false }),
+            response: {
+                200: jobResponse.extend({ next: row.nullable().optional() }),
+                409: errorSchema,
+            },
+        },
+    }, async (request, reply) => {
+        const tenantId = request.user.tid;
+        const job = await app.sql.begin((tx) => completeJob(tx, tenantId, request.params.id));
+        if (!job) {
+            return reply.code(409).send({
+                error: "invalid_state",
+                message: `Job ${request.params.id} cannot be marked complete in its current state.`,
+            });
+        }
+        pushJob(tenantId, job.id);
+        if (!request.body.claimNext)
+            return { job };
+        const worker = request.body.workerId || request.user.sub;
+        const next = await app.sql.begin((tx) => claimNextJob(tx, tenantId, job.gateway_id, worker));
+        if (next)
+            pushJob(tenantId, next.id);
+        return { job, next };
+    });
 };
 //# sourceMappingURL=routes.js.map

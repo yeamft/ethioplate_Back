@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { POS_ROLES } from "../auth/permissions.js";
 import { upsertResultSchema } from "../orders/schema.js";
 import { listPayments, upsertPayments } from "./repository.js";
 import { paymentRowSchema } from "./schema.js";
@@ -36,6 +37,7 @@ export const paymentRoutes = async (app) => {
         return { rows, page, pageSize, total, pageCount: Math.max(1, Math.ceil(total / pageSize)) };
     });
     app.put("/payments", {
+        preHandler: app.requireRole(...POS_ROLES),
         schema: {
             body: z.object({ rows: z.array(paymentRowSchema).min(1).max(500) }),
             response: {

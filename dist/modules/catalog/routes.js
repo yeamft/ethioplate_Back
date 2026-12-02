@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { isLiveTable } from "../../realtime/index.js";
+import { canWrite, catalogWritePolicy } from "../auth/permissions.js";
 import { COLLECTIONS } from "./collections.js";
 import { deactivateRows, listRows, saveRows } from "./repository.js";
 const DEFAULT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const BATCH_BODY_LIMIT = 10 * 1024 * 1024;
 const errorSchema = z.object({ error: z.string(), message: z.string() });
+const FORBIDDEN = { error: "forbidden", message: "Not allowed for your role" };
 const pgCode = (error) => error?.code;
 export const catalogRoutes = async (app) => {
     app.addHook("preHandler", app.authenticate);
@@ -39,6 +41,7 @@ export const catalogRoutes = async (app) => {
         const c = collection;
         const base = `/catalog/${name}`;
         const live = isLiveTable(c.table) ? c.table : null;
+        const policy = catalogWritePolicy(name);
         app.get(base, {
             schema: {
                 querystring: c.windowed
@@ -77,29 +80,40 @@ export const catalogRoutes = async (app) => {
                         rejected: z.array(z.string()),
                         deactivated: z.number(),
                     }),
+                    403: errorSchema,
                     409: errorSchema,
                 },
             },
-        }, async (request) => {
+        }, async (request, reply) => {
             const body = request.body;
+            // replace also deactivates the rows left out, so it needs both rights.
+            const role = request.user.role;
+            if (!canWrite(policy.write, role) || (body.replace && !canWrite(policy.deactivate, role))) {
+                return reply.code(403).send(FORBIDDEN);
+            }
             const { deactivatedKeys, ...result } = await saveRows(app.sql, c, request.user.tid, body.rows, body.replace);
+            const changed = [...result.saved, ...deactivatedKeys];
             if (live)
-                void app.realtime.rowsChanged(request.user.tid, live, [
-                    ...result.saved,
-                    ...deactivatedKeys,
-                ]);
+                void app.realtime.rowsChanged(request.user.tid, live, changed);
+            else if (changed.length)
+                app.realtime.tableChanged(request.user.tid, c.table);
             return result;
         });
         if (c.softDelete) {
             app.post(`${base}/deactivate`, {
                 schema: {
                     body: z.object({ keys: z.array(z.string().min(1).max(200)).min(1).max(5000) }),
-                    response: { 200: z.object({ deactivated: z.number() }) },
+                    response: { 200: z.object({ deactivated: z.number() }), 403: errorSchema },
                 },
-            }, async (request) => {
+            }, async (request, reply) => {
+                if (!canWrite(policy.deactivate, request.user.role)) {
+                    return reply.code(403).send(FORBIDDEN);
+                }
                 const keys = await deactivateRows(app.sql, c, request.user.tid, request.body.keys);
                 if (live)
                     void app.realtime.rowsChanged(request.user.tid, live, keys);
+                else if (keys.length)
+                    app.realtime.tableChanged(request.user.tid, c.table);
                 return { deactivated: keys.length };
             });
         }

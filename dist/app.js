@@ -8,6 +8,7 @@ import { inventoryRoutes } from "./modules/inventory/routes.js";
 import { moduleRecordRoutes } from "./modules/module-records/routes.js";
 import { orderRoutes } from "./modules/orders/routes.js";
 import { paymentRoutes } from "./modules/payments/routes.js";
+import { platformRoutes } from "./modules/platform/routes.js";
 import { printRoutes } from "./modules/print/routes.js";
 import { publicRoutes } from "./modules/public/routes.js";
 import { staffRoutes } from "./modules/staff/routes.js";
@@ -15,12 +16,23 @@ import { registerAuth } from "./plugins/auth.js";
 import { registerDb } from "./plugins/db.js";
 import { healthRoutes } from "./routes/health.js";
 import { registerRealtime } from "./realtime/index.js";
+import { createRequire } from "node:module";
+/** pino-pretty is a devDependency; production images prune it. */
+function hasPinoPretty() {
+    try {
+        createRequire(import.meta.url).resolve("pino-pretty");
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
 export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }) {
     const app = Fastify({
         trustProxy: env.TRUST_PROXY,
         logger: logger ?? {
             level: env.LOG_LEVEL,
-            transport: env.NODE_ENV === "development"
+            transport: env.NODE_ENV === "development" && hasPinoPretty()
                 ? { target: "pino-pretty", options: { singleLine: true } }
                 : undefined,
             redact: ["req.headers.authorization", "req.headers.cookie", 'res.headers["set-cookie"]'],
@@ -73,6 +85,7 @@ export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }) 
     await app.register(publicRoutes);
     await app.register(staffRoutes);
     await app.register(printRoutes);
+    await app.register(platformRoutes);
     return app;
 }
 //# sourceMappingURL=app.js.map

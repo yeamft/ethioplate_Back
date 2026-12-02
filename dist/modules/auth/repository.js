@@ -1,6 +1,11 @@
+import { restaurantModeAllows } from "../platform/settings.js";
 const toStaffUser = (row) => ({
     id: row.id,
     tenantId: row.tenant_id,
+    tenantSlug: row.tenant_slug,
+    tenantName: row.tenant_name,
+    platformAdmin: row.platform_admin,
+    platformOnly: row.platform_only,
     email: row.email,
     name: row.name,
     role: row.role,
@@ -15,12 +20,16 @@ const toStaffUser = (row) => ({
 const SIGN_IN_ALLOWED = (sql) => sql `
   p.active
   and t.active
+  and (${restaurantModeAllows(sql)}
+       or exists (select 1 from public.platform_admins pa where pa.user_id = p.id))
   and u.deleted_at is null
   and (u.banned_until is null or u.banned_until <= now())
 `;
 const STAFF_COLUMNS = (sql) => sql `
   p.id, p.tenant_id, coalesce(p.email, u.email) as email, p.name, p.role, p.branch,
-  p.avatar, p.staff_sales_all, p.assigned_store, p.assigned_inventory_locations
+  p.avatar, p.staff_sales_all, p.assigned_store, p.assigned_inventory_locations,
+  t.slug as tenant_slug, t.name as tenant_name, t.kind = 'platform' as platform_only,
+  exists (select 1 from public.platform_admins pa where pa.user_id = p.id) as platform_admin
 `;
 /** Email + password, checked against the bcrypt hash in auth.users. */
 export async function findUserByEmailPassword(sql, email, password) {
@@ -73,7 +82,9 @@ export async function findActiveUserById(sql, id) {
 }
 export async function findActiveTenantIdBySlug(sql, slug) {
     const rows = await sql `
-    select id from public.tenants where slug = ${slug} and active limit 1
+    select t.id from public.tenants t
+    where t.slug = ${slug} and t.active and t.kind = 'restaurant'
+      and ${restaurantModeAllows(sql)} limit 1
   `;
     return rows[0]?.id ?? null;
 }

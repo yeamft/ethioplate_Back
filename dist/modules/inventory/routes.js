@@ -1,3 +1,6 @@
+import { ALL_WRITER_ROLES, canWrite, STOCK_CONFIG_ROLES } from "../auth/permissions.js";
+/** Stock settings and location policies are configuration; the rest is written in the background by many roles. */
+const CONFIG_ROUTES = new Set(["/inventory/settings", "/inventory/location-policies"]);
 import { z } from "zod";
 import { appendLedger, deactivateGoats, deactivateItems, isForeignKeyViolation, isUniqueViolation, listDocuments, loadSnapshot, replaceLots, upsertDocuments, upsertGoats, upsertItems, upsertPolicies, upsertSettings, } from "./repository.js";
 import { documentRowSchema, goatRowSchema, itemRowSchema, ledgerRowSchema, lotRowSchema, policyRowSchema, settingsRowSchema, } from "./schema.js";
@@ -8,6 +11,16 @@ const idsBody = z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(5
 const BATCH_BODY_LIMIT = 10 * 1024 * 1024;
 export const inventoryRoutes = async (app) => {
     app.addHook("preHandler", app.authenticate);
+    app.addHook("preHandler", async (request, reply) => {
+        if (reply.sent || request.method === "GET")
+            return;
+        const allowed = CONFIG_ROUTES.has(request.routeOptions.url ?? "")
+            ? STOCK_CONFIG_ROLES
+            : ALL_WRITER_ROLES;
+        if (!canWrite(allowed, request.user.role)) {
+            return reply.code(403).send({ error: "forbidden", message: "Not allowed for your role" });
+        }
+    });
     // Constraint violations are the client's data, not a server fault.
     app.setErrorHandler((error, request, reply) => {
         if (isForeignKeyViolation(error)) {

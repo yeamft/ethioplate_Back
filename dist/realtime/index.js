@@ -1,5 +1,7 @@
 import { Server } from "socket.io";
 import { ident } from "../db/tenant-upsert.js";
+import { findActiveUserById } from "../modules/auth/repository.js";
+import { restaurantEnabled } from "../modules/platform/settings.js";
 // Live updates for signed-in staff, replacing Supabase Realtime.
 //
 // - Clients connect with `auth: { token: <access token> }` and join their
@@ -10,29 +12,47 @@ import { ident } from "../db/tenant-upsert.js";
 //   inserts/updates (soft deletes are updates with active = false) and
 //   { table, event: "DELETE", key } for hard deletes.
 // - Clients relay `orders:event` (the POS ops bus) to the rest of the tenant.
-// - Sockets whose token expires are disconnected; the client reconnects with
-//   a refreshed token, so a deactivated user stops receiving updates.
+// - Sockets whose token expires are disconnected. Clients send `auth:refresh`
+//   with a new access token before that, so a live socket is never dropped
+//   (and no change is missed) just because the 15-minute token rolled over.
+// - Removing a user or changing their role/password disconnects their sockets
+//   at once; they cannot get a new token, so they stop receiving updates.
+// - Tables that are not pushed row by row send `{ table, event: "INVALIDATE" }`
+//   so clients refetch that one list.
 //
 // One API instance today. To run several, add @socket.io/redis-adapter.
-/** Tables whose rows are pushed live, with their key column. */
+/** Tables whose rows are pushed live: key column, and columns when some must stay server-side. */
 const LIVE_TABLES = {
-    orders: "id",
-    dining_tables: "id",
-    menu_items: "id",
-    menu_categories: "name",
-    payments_ledger: "id",
-    sales_records: "id",
-    print_jobs: "id",
-    print_gateways: "id",
+    orders: { key: "id" },
+    dining_tables: { key: "id" },
+    menu_items: { key: "id" },
+    menu_categories: { key: "name" },
+    payments_ledger: { key: "id" },
+    sales_records: { key: "id" },
+    // Clients and the agent only need ids/status from a push (they refetch or
+    // claim for details), so ticket text is not broadcast to every device.
+    print_jobs: {
+        key: "id",
+        select: "tenant_id, id, order_id, printer_id, gateway_id, job_type, status, attempt_count, max_attempts, requested_by, claimed_by, claimed_at, printed_at, failed_at, error_message, reprint_of, reprint_reason, created_at, updated_at",
+    },
+    print_gateways: { key: "id" },
+    // QR guest orders: staff see them the moment a guest sends one. The guest's
+    // token hash never leaves the server.
+    guest_order_requests: {
+        key: "id",
+        select: "tenant_id, id, table_number, area, waiter, status, note, created_at_text, total, items, created_at, updated_at",
+    },
 };
 export const isLiveTable = (table) => table in LIVE_TABLES;
 const MAX_RELAY_BYTES = 8 * 1024;
 const EXPIRY_SWEEP_MS = 30_000;
 const roomOf = (tenantId) => `tenant:${tenantId}`;
+const userRoomOf = (userId) => `user:${userId}`;
 async function loadRows(sql, tenantId, table, keys) {
-    return sql.unsafe(`select * from public.${ident(table)}
+    const spec = LIVE_TABLES[table];
+    return sql.unsafe(`select ${spec.select ?? "*"} from public.${ident(table)}
      where tenant_id = $1::uuid
-       and ${ident(LIVE_TABLES[table])} in (select jsonb_array_elements_text($2::jsonb))`, [tenantId, JSON.stringify(keys)]);
+       and ${ident(spec.key)} in (select jsonb_array_elements_text($2::jsonb))`, [tenantId, JSON.stringify(keys)]);
 }
 export function registerRealtime(app, opts) {
     const io = new Server(app.server, {
@@ -45,19 +65,49 @@ export function registerRealtime(app, opts) {
         const token = socket.handshake.auth?.token;
         if (typeof token !== "string" || !token)
             return next(new Error("unauthorized"));
+        let claims;
         try {
-            const claims = app.jwt.verify(token);
+            claims = app.jwt.verify(token);
+        }
+        catch {
+            return next(new Error("unauthorized"));
+        }
+        // The token alone is not enough: a user removed (or moved to another role)
+        // after it was issued must not reconnect with it.
+        void stillAllowed(app.sql, claims).then((ok) => {
+            if (!ok)
+                return next(new Error("unauthorized"));
             socket.data.user = claims;
             socket.data.exp = claims.exp;
             next();
-        }
-        catch {
-            next(new Error("unauthorized"));
-        }
+        }, (error) => {
+            app.log.error({ err: error }, "realtime handshake check failed");
+            next(new Error("unavailable"));
+        });
     });
     io.on("connection", (socket) => {
         const { user } = socket.data;
         void socket.join(roomOf(user.tid));
+        void socket.join(userRoomOf(user.sub));
+        // A refreshed access token extends this connection instead of dropping it.
+        // It must belong to the same user and restaurant.
+        socket.on("auth:refresh", (token, ack) => {
+            const reply = typeof ack === "function" ? ack : () => { };
+            if (typeof token !== "string" || !token)
+                return reply({ ok: false });
+            try {
+                const claims = app.jwt.verify(token);
+                const data = socket.data;
+                if (claims.sub !== data.user.sub || claims.tid !== data.user.tid)
+                    return reply({ ok: false });
+                data.user = claims;
+                data.exp = claims.exp;
+                reply({ ok: true });
+            }
+            catch {
+                reply({ ok: false });
+            }
+        });
         socket.on("orders:event", (payload) => {
             if (!isOpsEvent(payload))
                 return;
@@ -95,6 +145,15 @@ export function registerRealtime(app, opts) {
             for (const key of keys)
                 room.emit("db:change", { table, event: "DELETE", key });
         },
+        tableChanged(tenantId, table) {
+            io.to(roomOf(tenantId)).emit("db:change", { table, event: "INVALIDATE" });
+        },
+        disconnectUser(userId) {
+            io.in(userRoomOf(userId)).disconnectSockets(true);
+        },
+        disconnectTenant(tenantId) {
+            io.in(roomOf(tenantId)).disconnectSockets(true);
+        },
         moduleChanged(tenantId, moduleKey) {
             io.to(roomOf(tenantId)).emit("db:change", {
                 table: "module_records",
@@ -111,6 +170,11 @@ export function registerRealtime(app, opts) {
         io.engine.close();
     });
     return io;
+}
+async function stillAllowed(sql, claims) {
+    const user = await findActiveUserById(sql, claims.sub);
+    return Boolean(user && user.tenantId === claims.tid && user.role === claims.role &&
+        await restaurantEnabled(sql, claims.tid));
 }
 function isOpsEvent(value) {
     if (!value || typeof value !== "object" || Array.isArray(value))

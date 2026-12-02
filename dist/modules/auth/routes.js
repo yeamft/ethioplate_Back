@@ -6,6 +6,10 @@ const DEFAULT_TENANT_SLUG = "default";
 const staffUserSchema = z.object({
     id: z.string(),
     tenantId: z.string(),
+    tenantSlug: z.string(),
+    tenantName: z.string(),
+    platformAdmin: z.boolean(),
+    platformOnly: z.boolean(),
     email: z.string().nullable(),
     name: z.string(),
     role: z.string(),
@@ -35,7 +39,16 @@ export const authRoutes = async (app, opts) => {
         path: "/auth",
         maxAge: Math.floor(refreshTtlMs / 1000),
     });
-    const clearRefreshCookie = (reply) => reply.clearCookie(REFRESH_COOKIE, { path: "/auth" });
+    // new
+    const clearRefreshCookie = (reply) => 
+    // Same attributes as when set: a cross-site (SameSite=None) cookie can only be
+    // cleared by a Set-Cookie that is itself SameSite=None; Secure.
+    reply.clearCookie(REFRESH_COOKIE, {
+        httpOnly: true,
+        secure: opts.cookieSecure,
+        sameSite: opts.cookieSameSite,
+        path: "/auth",
+    });
     async function issueRefreshToken(sql, request, user, familyId) {
         const token = randomBytes(32).toString("base64url");
         await insertRefreshToken(sql, {

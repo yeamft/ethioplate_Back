@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { findActiveTenantIdBySlug } from "../auth/repository.js";
 import { guestOrderRow } from "../catalog/collections.js";
+import { readPlatformSettings } from "../platform/settings.js";
 // Unauthenticated endpoints for the guest QR menu (/m/:table) and the login
 // screen. Everything is scoped by the restaurant's slug and rate-limited.
 const errorSchema = z.object({ error: z.string(), message: z.string() });
@@ -16,22 +17,41 @@ const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const sameHash = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export const publicRoutes = async (app) => {
     const notFound = { error: "not_found", message: "Restaurant not found" };
+    app.get("/public/config", {
+        config: publicRateLimit,
+        schema: { response: { 200: z.object({
+                    multiRestaurantEnabled: z.boolean(),
+                    defaultRestaurantSlug: z.string(),
+                }) } },
+    }, async () => readPlatformSettings(app.sql));
     app.get("/public/:tenant/profile", {
         config: publicRateLimit,
         schema: {
             params: tenantParams,
-            response: { 200: z.object({ profile: z.unknown() }), 404: errorSchema },
+            response: {
+                200: z.object({
+                    profile: z.unknown(),
+                    // The platform's record of the restaurant, shown when it has no profile yet.
+                    restaurant: z.object({ slug: z.string(), name: z.string() }),
+                }),
+                404: errorSchema,
+            },
         },
     }, async (request, reply) => {
         const tenantId = await findActiveTenantIdBySlug(app.sql, request.params.tenant);
         if (!tenantId)
             return reply.code(404).send(notFound);
-        const [record] = await app.sql `
-        select data from public.module_records
-        where tenant_id = ${tenantId} and module_key = 'settings'
-          and record_id = 'restaurant_profile' and active
-      `;
-        return { profile: record?.data ?? null };
+        const [[record], [tenant]] = await Promise.all([
+            app.sql `
+          select data from public.module_records
+          where tenant_id = ${tenantId} and module_key = 'settings'
+            and record_id = 'restaurant_profile' and active
+        `,
+            app.sql `
+          select slug, name from public.tenants where id = ${tenantId}
+        `,
+        ]);
+        return { profile: record?.data ?? null, restaurant: tenant };
     });
     app.get("/public/:tenant/menu", {
         config: publicRateLimit,
@@ -149,6 +169,7 @@ export const publicRoutes = async (app) => {
             if (inserted.length === 0) {
                 return reply.code(409).send({ error: "conflict", message: "Order id already in use." });
             }
+            void app.realtime.rowsChanged(tenantId, "guest_order_requests", [order.id]);
             return reply.code(201).send({ id: order.id, status: fields.status, guestToken });
         }
         const presented = request.headers[GUEST_TOKEN_HEADER];
@@ -173,6 +194,7 @@ export const publicRoutes = async (app) => {
           items = ${JSON.stringify(fields.items)}::jsonb
         where tenant_id = ${tenantId} and id = ${order.id}
       `;
+        void app.realtime.rowsChanged(tenantId, "guest_order_requests", [order.id]);
         return { id: order.id, status: fields.status };
     });
 };

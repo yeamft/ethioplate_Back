@@ -143,13 +143,15 @@ export const staffRoutes = async (app) => {
             // A new role or password must not ride on old sessions; managers editing
             // themselves keep theirs (their next token refresh picks up the change).
             const roleChanged = target.role !== body.role;
-            if ((roleChanged || body.password) && id !== request.user.sub) {
+            const signOut = (roleChanged || Boolean(body.password)) && id !== request.user.sub;
+            if (signOut)
                 await revokeSessions(tx, id);
-            }
-            return { ok: true };
+            return { ok: true, signOut };
         });
         if ("code" in outcome)
             return reply.code(outcome.code).send(outcome.body);
+        if (outcome.signOut)
+            app.realtime.disconnectUser(id);
         return (await findActiveUserById(app.sql, id));
     });
     app.delete("/staff/:id", {
@@ -179,6 +181,7 @@ export const staffRoutes = async (app) => {
         });
         if ("code" in outcome)
             return reply.code(outcome.code).send(outcome.body);
+        app.realtime.disconnectUser(id);
         return reply.code(204).send(null);
     });
 };
