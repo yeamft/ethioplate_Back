@@ -1,0 +1,113 @@
+{
+  "label": "print-w5-p10-tx",
+  "at": "2026-12-02T11:55:33.158Z",
+  "login": {
+    "status": {
+      "200": 5
+    },
+    "latencyMs": {
+      "n": 5,
+      "p50": 2537,
+      "p95": 2548,
+      "p99": 2548,
+      "max": 2548,
+      "avg": 2001
+    }
+  },
+  "burst": {
+    "sent": 5,
+    "accepted": 5,
+    "rejected": {},
+    "enqueueMs": {
+      "n": 5,
+      "p50": 2763,
+      "p95": 2765,
+      "p99": 2765,
+      "max": 2765,
+      "avg": 2763
+    },
+    "allQueuedAfterMs": 2766,
+    "onPaperMs": {
+      "n": 5,
+      "p50": 15325,
+      "p95": 22259,
+      "p99": 22259,
+      "max": 22259,
+      "avg": 15033
+    },
+    "lastTicketOnPaperAfterMs": 22259,
+    "ticketsPerSecond": 0.22,
+    "printedAll": true,
+    "missing": 0,
+    "duplicates": 0,
+    "garbled": 0
+  },
+  "doubleSend": {
+    "sent": 5,
+    "accepted": 5,
+    "rejected": {},
+    "enqueueMs": {
+      "n": 5,
+      "p50": 2061,
+      "p95": 3068,
+      "p99": 3068,
+      "max": 3068,
+      "avg": 2192
+    },
+    "allQueuedAfterMs": 3071,
+    "onPaperMs": {
+      "n": 5,
+      "p50": 9498,
+      "p95": 16350,
+      "p99": 16350,
+      "max": 16350,
+      "avg": 9883
+    },
+    "lastTicketOnPaperAfterMs": 16353,
+    "ticketsPerSecond": 0.31,
+    "printedAll": true,
+    "missing": 0,
+    "duplicates": 0,
+    "garbled": 0,
+    "bothRequestsGotSameJob": true
+  },
+  "kitchenAndBar": {
+    "sent": 10,
+    "accepted": 10,
+    "rejected": {},
+    "enqueueMs": {
+      "n": 10,
+      "p50": 2042,
+      "p95": 2335,
+      "p99": 2335,
+      "max": 2335,
+      "avg": 2067
+    },
+    "allQueuedAfterMs": 2338,
+    "onPaperMs": {
+      "n": 10,
+      "p50": 20672,
+      "p95": 34916,
+      "p99": 34916,
+      "max": 34916,
+      "avg": 19210
+    },
+    "lastTicketOnPaperAfterMs": 34919,
+    "ticketsPerSecond": 0.29,
+    "printedAll": true,
+    "missing": 0,
+    "duplicates": 0,
+    "garbled": 0
+  },
+  "queueStates": {
+    "PRINTED": 20
+  },
+  "agentErrors": [],
+  "apiErrors": [],
+  "config": {
+    "waiters": 5,
+    "poolMax": 10,
+    "txPooler": true,
+    "printerMsPerTicket": 0
+  }
+}

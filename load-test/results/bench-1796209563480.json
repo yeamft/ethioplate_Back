@@ -1,0 +1,103 @@
+{
+  "at": "2026-12-02T11:04:03.470Z",
+  "plans": {
+    "liveFloor30d": {
+      "ms": 1110.99,
+      "plan": "Sort > Bitmap Heap Scan on orders > BitmapOr > Bitmap Index Scan (orders_tenant_status_updated_idx) > Bitmap Index Scan (orders_tenant_status_updated_idx)"
+    },
+    "liveFloor1d": {
+      "ms": 6.33,
+      "plan": "Sort > Bitmap Heap Scan on orders > BitmapOr > Bitmap Index Scan (orders_tenant_status_updated_idx) > Bitmap Index Scan (orders_tenant_status_updated_idx)"
+    },
+    "historyCount7d": {
+      "ms": 17.95,
+      "plan": "Aggregate > Bitmap Heap Scan on orders > BitmapOr > Bitmap Index Scan (orders_tenant_created_idx) > Bitmap Index Scan (orders_tenant_status_updated_idx)"
+    },
+    "historyPage7d": {
+      "ms": 2.11,
+      "plan": "Limit > Sort > Bitmap Heap Scan on orders > BitmapOr > Bitmap Index Scan (orders_tenant_created_idx) > Bitmap Index Scan (orders_tenant_status_updated_idx)"
+    },
+    "historyCount90d": {
+      "ms": 88.84,
+      "plan": "Aggregate > Bitmap Heap Scan on orders > Bitmap Index Scan (orders_tenant_created_idx)"
+    },
+    "historyDeepPage": {
+      "ms": 20.21,
+      "plan": "Limit > Sort > Bitmap Heap Scan on orders > Bitmap Index Scan (orders_tenant_created_idx)"
+    },
+    "payments7d": {
+      "ms": 10.61,
+      "plan": "Limit > Incremental Sort > Index Scan (payments_ledger_tenant_created_idx) on payments_ledger"
+    },
+    "salesByDay90d": {
+      "ms": 75.86,
+      "plan": "Aggregate > Bitmap Heap Scan on payments_ledger > Bitmap Index Scan (payments_ledger_tenant_created_idx)"
+    },
+    "platformSales30d": {
+      "ms": 2821.27,
+      "plan": "Aggregate > Bitmap Heap Scan on payments_ledger > Bitmap Index Scan (payments_ledger_created_at_idx)"
+    },
+    "topItems30d": {
+      "ms": 19.29,
+      "plan": "Limit > Sort > Aggregate > Nested Loop > Index Scan (orders_tenant_created_idx) on orders > Function Scan"
+    }
+  },
+  "writes": {
+    "spread-1": {
+      "sessions": 1,
+      "ops": 150,
+      "secs": 0.88,
+      "perSec": 171
+    },
+    "spread-4": {
+      "sessions": 4,
+      "ops": 600,
+      "secs": 1.94,
+      "perSec": 310
+    },
+    "spread-8": {
+      "sessions": 8,
+      "ops": 1200,
+      "secs": 10.92,
+      "perSec": 110
+    },
+    "spread-12": {
+      "sessions": 12,
+      "ops": 1800,
+      "secs": 22.48,
+      "perSec": 80
+    },
+    "hot-4": {
+      "sessions": 4,
+      "ops": 600,
+      "secs": 5.9,
+      "perSec": 102
+    },
+    "hot-12": {
+      "sessions": 12,
+      "ops": 1800,
+      "secs": 11.62,
+      "perSec": 155
+    }
+  },
+  "reads": {
+    "live30d-1": {
+      "sessions": 1,
+      "ops": 40,
+      "secs": 7.45,
+      "perSec": 5
+    },
+    "live30d-4": {
+      "sessions": 4,
+      "ops": 160,
+      "secs": 1.51,
+      "perSec": 106
+    },
+    "live30d-12": {
+      "sessions": 12,
+      "ops": 480,
+      "secs": 3.49,
+      "perSec": 137
+    }
+  }
+}

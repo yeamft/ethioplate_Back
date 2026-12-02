@@ -4,7 +4,10 @@ import { createDb } from "./db/client.js";
 import { loadEnv } from "./env.js";
 
 const env = loadEnv();
-const { db, sql } = createDb(env.DATABASE_URL, { ssl: env.DATABASE_SSL });
+const { db, sql } = createDb(env.DATABASE_URL, {
+  ssl: env.DATABASE_SSL,
+  max: env.DATABASE_POOL_MAX,
+});
 const app = await buildApp({ env, db, sql });
 
 const shutdown = async (signal: string) => {

@@ -1,6 +1,7 @@
 import cookie from "@fastify/cookie";
 import jwt from "@fastify/jwt";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { configureLoginLookup } from "../modules/auth/login-lookup.js";
 import { restaurantEnabled } from "../modules/platform/settings.js";
 
 // Claims carried in every access token. Kept small: anything that can change
@@ -28,6 +29,8 @@ declare module "fastify" {
     ) => (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     /** Records a restaurant's new active flag so its signed-in staff are let in or out at once. */
     setTenantActive: (tenantId: string, active: boolean) => void;
+    /** Forgets cached multi-restaurant decisions (after the platform setting changes). */
+    clearRestaurantModeCache: () => void;
   }
 }
 
@@ -40,6 +43,7 @@ export type AuthPluginOptions = {
 };
 
 export async function registerAuth(app: FastifyInstance, opts: AuthPluginOptions) {
+  configureLoginLookup(opts.jwtSecret);
   await app.register(cookie);
   await app.register(jwt, {
     secret: opts.jwtSecret,
@@ -70,6 +74,18 @@ export async function registerAuth(app: FastifyInstance, opts: AuthPluginOptions
     tenantState.set(tenantId, { active, platform: known?.platform ?? false, at: Date.now() });
   });
 
+  // Whether multi-restaurant mode lets this restaurant in. It was one query on
+  // every request; cached like the active flag and cleared when the setting changes.
+  const modeAllowed = new Map<string, { ok: boolean; at: number }>();
+  async function restaurantAllowed(tenantId: string) {
+    const cached = modeAllowed.get(tenantId);
+    if (cached && Date.now() - cached.at < TENANT_ACTIVE_TTL_MS) return cached.ok;
+    const ok = await restaurantEnabled(app.sql, tenantId);
+    modeAllowed.set(tenantId, { ok, at: Date.now() });
+    return ok;
+  }
+  app.decorate("clearRestaurantModeCache", () => modeAllowed.clear());
+
   app.decorate("authenticate", async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       await request.jwtVerify();
@@ -85,7 +101,7 @@ export async function registerAuth(app: FastifyInstance, opts: AuthPluginOptions
     // Platform accounts manage restaurants; they have no restaurant data of their own.
     const route = request.routeOptions.url ?? request.url;
     if (!route.startsWith("/platform") && !route.startsWith("/auth") &&
-        !await restaurantEnabled(app.sql, request.user.tid)) {
+        !await restaurantAllowed(request.user.tid)) {
       return reply.code(403).send({
         error: "multi_restaurant_disabled",
         message: "Multi-restaurant mode is disabled. Contact a platform administrator.",

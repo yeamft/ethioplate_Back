@@ -1,0 +1,283 @@
+{
+  "label": "smoke-tx",
+  "at": "2026-12-02T11:03:02.886Z",
+  "config": {
+    "txPooler": true,
+    "restaurants": 3,
+    "devices": 63,
+    "durationS": 20,
+    "poolMax": 10,
+    "speed": 3
+  },
+  "handshakeMs": {
+    "n": 63,
+    "p50": 3075,
+    "p95": 3666,
+    "p99": 3706,
+    "max": 3706,
+    "avg": 3064
+  },
+  "reconnectStorm": {
+    "handshakeMs": {
+      "n": 63,
+      "p50": 2108,
+      "p95": 2685,
+      "p99": 2738,
+      "max": 2738,
+      "avg": 2084
+    },
+    "socketsBackMs": 2750,
+    "floorReloadedMs": 5916
+  },
+  "http": {
+    "initial-load GET /orders/live": {
+      "n": 63,
+      "p50": 3739,
+      "p95": 4282,
+      "p99": 4427,
+      "max": 4427,
+      "avg": 3704
+    },
+    "steady GET /orders (history page)": {
+      "n": 3,
+      "p50": 3264,
+      "p95": 4212,
+      "p99": 4212,
+      "max": 4212,
+      "avg": 2742
+    },
+    "steady GET /orders/live": {
+      "n": 16,
+      "p50": 2978,
+      "p95": 3609,
+      "p99": 3609,
+      "max": 3609,
+      "avg": 2453
+    },
+    "steady PUT /orders (create)": {
+      "n": 57,
+      "p50": 4527,
+      "p95": 5143,
+      "p99": 5379,
+      "max": 5379,
+      "avg": 3939
+    },
+    "steady GET /payments (7 days)": {
+      "n": 3,
+      "p50": 3960,
+      "p95": 4248,
+      "p99": 4248,
+      "max": 4248,
+      "avg": 3031
+    },
+    "steady PUT /orders (kitchen ready)": {
+      "n": 38,
+      "p50": 4484,
+      "p95": 4966,
+      "p99": 4992,
+      "max": 4992,
+      "avg": 4071
+    },
+    "steady PUT /orders (bill)": {
+      "n": 14,
+      "p50": 4687,
+      "p95": 4907,
+      "p99": 4907,
+      "max": 4907,
+      "avg": 4424
+    },
+    "steady PUT /orders (add lines)": {
+      "n": 26,
+      "p50": 4480,
+      "p95": 4898,
+      "p99": 4902,
+      "max": 4902,
+      "avg": 4148
+    },
+    "steady PUT /orders (close)": {
+      "n": 5,
+      "p50": 4578,
+      "p95": 4877,
+      "p99": 4877,
+      "max": 4877,
+      "avg": 4374
+    },
+    "steady PUT /payments": {
+      "n": 3,
+      "p50": 631,
+      "p95": 3924,
+      "p99": 3924,
+      "max": 3924,
+      "avg": 1728
+    },
+    "hot-orders PUT /orders (hot)": {
+      "n": 99,
+      "p50": 2720,
+      "p95": 4980,
+      "p99": 6220,
+      "max": 6220,
+      "avg": 2847
+    },
+    "reconnect-storm GET /orders/live": {
+      "n": 63,
+      "p50": 2464,
+      "p95": 3091,
+      "p99": 3157,
+      "max": 3157,
+      "avg": 2446
+    }
+  },
+  "httpErrors": {},
+  "throughput": {
+    "ordersSavedPerSec": 6.5,
+    "requestsPerSec": 8.3
+  },
+  "realtime": {
+    "pushLatencyMs": {
+      "n": 2751,
+      "p50": 5668,
+      "p95": 6441,
+      "p99": 6654,
+      "max": 6921,
+      "avg": 4925
+    },
+    "pushDelivery": "2751/2751 (100.00%)",
+    "relayLatencyMs": {
+      "n": 1140,
+      "p50": 2,
+      "p95": 3,
+      "p99": 4,
+      "max": 5,
+      "avg": 2
+    }
+  },
+  "correctness": {
+    "runOrders": 57,
+    "lostLines": 0,
+    "ordersWithLoss": 0,
+    "leaks": []
+  },
+  "login": {
+    "status": {
+      "200": 10,
+      "429": 4
+    },
+    "latencyMs": {
+      "n": 14,
+      "p50": 687,
+      "p95": 727,
+      "p99": 727,
+      "max": 727,
+      "avg": 494
+    }
+  },
+  "counters": {
+    "orders saved": 131,
+    "relay sent": 57,
+    "relay received": 1140,
+    "push received": 2814,
+    "version conflicts (merged + retried)": 108,
+    "payments saved": 3,
+    "save gave up after 6 conflicts": 6
+  },
+  "server": {
+    "peakCpuPct": 68,
+    "avgSteadyCpuPct": 10,
+    "peakRssMb": 279,
+    "peakDbConnections": 34,
+    "errorLogLines": 0,
+    "sampleErrors": []
+  },
+  "topStatements": [
+    {
+      "calls": 239,
+      "totalMs": 46598,
+      "meanMs": 194.97,
+      "query": "select id, tenant_id, version, order_no from public.orders where id in ($1) order by id for update"
+    },
+    {
+      "calls": 57,
+      "totalMs": 9766,
+      "meanMs": 171.33,
+      "query": "insert into public.order_counters (tenant_id, last_no) values ($1, $4 + $2) on conflict (tenant_id) do update set last_no = public.order_counters.last_n"
+    },
+    {
+      "calls": 11,
+      "totalMs": 615,
+      "meanMs": 55.93,
+      "query": "select p.id, p.tenant_id, coalesce(p.email, u.email) as email, p.name, p.role, p.branch, p.avatar, p.staff_sales_all, p.assigned_store, p.assigned_inventor"
+    },
+    {
+      "calls": 143,
+      "totalMs": 608,
+      "meanMs": 4.25,
+      "query": "select o.* from public.orders o where o.tenant_id = $1 and ( o.status in ($2,$3,$4,$5,$6) or ( o.status in ($7,$8,$9) "
+    },
+    {
+      "calls": 10,
+      "totalMs": 218,
+      "meanMs": 21.76,
+      "query": "DISCARD ALL"
+    },
+    {
+      "calls": 91,
+      "totalMs": 137,
+      "meanMs": 1.5,
+      "query": "insert into public.\"orders\" (\"id\", \"area\", \"items\", \"order_no\", \"ordered_by_waiter\", \"payment_status\", \"ref\", \"sent_at\", \"source\", \"station_tickets\", \"status\", "
+    },
+    {
+      "calls": 20,
+      "totalMs": 89,
+      "meanMs": 4.44,
+      "query": "select b.oid, b.typarray from pg_catalog.pg_type a left join pg_catalog.pg_type b on b.oid = a.typelem where a.typcategory = $1 group by"
+    },
+    {
+      "calls": 39,
+      "totalMs": 41,
+      "meanMs": 1.04,
+      "query": "insert into public.\"orders\" (\"id\", \"area\", \"bono_last_printed_at\", \"bono_last_printed_by\", \"bono_print_count\", \"bono_reprint_requested_at\", \"bono_reprint_reques"
+    },
+    {
+      "calls": 790,
+      "totalMs": 25,
+      "meanMs": 0.03,
+      "query": "select $3 from public.tenants t where t.id = $1 and (t.kind = $4 or t.slug = $2 or exists (select $5 from public.platform_settings where id = $6 and multi"
+    },
+    {
+      "calls": 11,
+      "totalMs": 24,
+      "meanMs": 2.21,
+      "query": "insert into public.auth_refresh_tokens (family_id, user_id, tenant_id, token_hash, expires_at, user_agent, ip) values ($1, $2, $3, $4, $5"
+    },
+    {
+      "calls": 3,
+      "totalMs": 24,
+      "meanMs": 7.9,
+      "query": "select module_key, record_id, data from public.module_records where tenant_id = $1 and module_key in ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$1"
+    },
+    {
+      "calls": 4,
+      "totalMs": 16,
+      "meanMs": 3.97,
+      "query": "select p.* from public.payments_ledger p where p.tenant_id = $1 and p.created_at >= $2::timestamptz order by p.created_at desc, p.id limit $3"
+    },
+    {
+      "calls": 3,
+      "totalMs": 15,
+      "meanMs": 5.02,
+      "query": "select count(*)::int as total from public.orders o where o.tenant_id = $1 and ( (o.created_at >= (($2::date - $6)::timestamp at time zone $7) "
+    },
+    {
+      "calls": 128,
+      "totalMs": 15,
+      "meanMs": 0.12,
+      "query": "select p.id, p.tenant_id, coalesce(p.email, u.email) as email, p.name, p.role, p.branch, p.avatar, p.staff_sales_all, p.assigned_store, p.assigned_inventor"
+    },
+    {
+      "calls": 108,
+      "totalMs": 11,
+      "meanMs": 0.11,
+      "query": "select o.* from public.orders o where o.tenant_id = $1 and o.id in ($2)"
+    }
+  ]
+}

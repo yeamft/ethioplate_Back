@@ -57,6 +57,31 @@ const errorSchema = z.object({ error: z.string(), message: z.string() });
 // Brute-force protection for the sign-in endpoints (per client IP).
 const loginRateLimit = { rateLimit: { max: 10, timeWindow: "1 minute" } };
 
+// POS sign-in: a whole restaurant's staff share one IP (the restaurant Wi-Fi),
+// so 100 waiters starting a shift must not be refused. Successful sign-ins are
+// only capped generously; wrong passwords are what brute force produces, so
+// those are limited per IP and restaurant.
+const posLoginRateLimit = { rateLimit: { max: 300, timeWindow: "1 minute" } };
+const POS_FAILURES_MAX = 20;
+const POS_FAILURE_WINDOW_MS = 10 * 60 * 1000;
+const posFailures = new Map<string, { count: number; resetAt: number }>();
+
+function posFailureState(key: string) {
+  const now = Date.now();
+  const state = posFailures.get(key);
+  if (state && state.resetAt > now) return state;
+  if (posFailures.size > 10_000) {
+    for (const [k, v] of posFailures) if (v.resetAt <= now) posFailures.delete(k);
+  }
+  return null;
+}
+
+function recordPosFailure(key: string) {
+  const state = posFailureState(key);
+  if (state) state.count += 1;
+  else posFailures.set(key, { count: 1, resetAt: Date.now() + POS_FAILURE_WINDOW_MS });
+}
+
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
 const invalidCredentials = (reply: FastifyReply) =>
@@ -151,21 +176,37 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRoutesOptions> = async (app, 
   app.post(
     "/auth/login/password",
     {
-      config: loginRateLimit,
+      config: posLoginRateLimit,
       schema: {
         body: z.object({
           password: z.string().min(1).max(200),
           tenant: z.string().trim().min(1).max(100).default(DEFAULT_TENANT_SLUG),
         }),
-        response: { 200: sessionSchema, 401: errorSchema, 409: errorSchema },
+        response: { 200: sessionSchema, 401: errorSchema, 409: errorSchema, 429: errorSchema },
       },
     },
     async (request, reply) => {
+      const failureKey = `${request.ip}|${request.body.tenant.toLowerCase()}`;
+      const failures = posFailureState(failureKey);
+      if (failures && failures.count >= POS_FAILURES_MAX) {
+        reply.header("retry-after", Math.ceil((failures.resetAt - Date.now()) / 1000));
+        return reply.code(429).send({
+          error: "too_many_attempts",
+          message: "Too many wrong passwords from this device. Try again in a few minutes.",
+        });
+      }
+
       const tenantId = await findActiveTenantIdBySlug(app.sql, request.body.tenant);
-      if (!tenantId) return invalidCredentials(reply);
+      if (!tenantId) {
+        recordPosFailure(failureKey);
+        return invalidCredentials(reply);
+      }
 
       const result = await findUserByLoginPassword(app.sql, tenantId, request.body.password);
-      if (result.kind === "none") return invalidCredentials(reply);
+      if (result.kind === "none") {
+        recordPosFailure(failureKey);
+        return invalidCredentials(reply);
+      }
       if (result.kind === "ambiguous") {
         request.log.warn({ tenantId }, "password-only login matched more than one staff account");
         return reply.code(409).send({

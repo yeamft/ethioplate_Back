@@ -114,43 +114,101 @@ export type EnqueueInput = {
   reprintReason?: string;
 };
 
-/** Idempotent per (tenant, idempotency key): repeating a request returns the first job. */
-export async function enqueueJob(sql: Queryable, tenantId: string, input: EnqueueInput) {
-  const { gateway, printer } = await ensureGatewayAndPrinter(
-    sql,
-    tenantId,
-    input.gatewayCode,
-    input.branch,
-    input.payload.paperWidth === "58mm" ? "58mm" : "80mm",
-  );
-  const payload = { ...input.payload, paperWidth: input.payload.paperWidth ?? printer.paper_width };
+// Gateways and their printer almost never change, but every ticket needs them.
+// Cached per process so queueing a ticket is one statement, not five.
+const GATEWAY_CACHE_MS = 60_000;
+type GatewayEntry = {
+  gateway: Record<string, unknown> & { id: string };
+  printer: { id: string; paper_width: string };
+  at: number;
+};
+const gatewayCache = new Map<string, GatewayEntry>();
+const gatewayKey = (tenantId: string, code: string) => `${tenantId}:${code}`;
 
-  const [created] = await sql<PrintJobRow[]>`
-    insert into public.print_jobs
-      (tenant_id, id, order_id, printer_id, gateway_id, job_type, status, payload,
-       requested_by, reprint_of, reprint_reason, idempotency_key)
-    values
-      (${tenantId}, ${newJobId(input.jobType)}, ${input.orderId ?? null}, ${printer.id},
-       ${gateway.id as string}, ${input.jobType}, 'QUEUED', ${JSON.stringify(payload)}::jsonb,
-       ${input.requestedBy ?? null}, ${input.reprintOf ?? null}, ${input.reprintReason ?? null},
-       ${input.idempotencyKey})
-    on conflict (tenant_id, idempotency_key) do nothing
-    returning *
-  `;
-  if (created) {
-    await addEvent(
-      sql,
-      tenantId,
-      created,
-      "PRINT_JOB_CREATED",
-      input.requestedBy ?? null,
-      input.jobType,
-      {
-        idempotency_key: input.idempotencyKey,
-      },
-    );
-    return { job: created, created: true };
+/** Forget cached gateways (tests, or after a gateway/printer is deleted). */
+export function clearGatewayCache() {
+  gatewayCache.clear();
+}
+
+async function cachedGatewayAndPrinter(
+  sql: Queryable,
+  tenantId: string,
+  code: string,
+  branch: string,
+  paperWidth: "58mm" | "80mm",
+) {
+  const key = gatewayKey(tenantId, code);
+  const hit = gatewayCache.get(key);
+  if (hit && Date.now() - hit.at < GATEWAY_CACHE_MS) return hit;
+  const found = await ensureGatewayAndPrinter(sql, tenantId, code, branch, paperWidth);
+  const entry: GatewayEntry = {
+    gateway: found.gateway as GatewayEntry["gateway"],
+    printer: found.printer,
+    at: Date.now(),
+  };
+  gatewayCache.set(key, entry);
+  return entry;
+}
+
+/** Gateway by code for the agent routes; cached like the enqueue lookup. */
+export async function findGatewayCached(sql: Queryable, tenantId: string, code: string) {
+  const hit = gatewayCache.get(gatewayKey(tenantId, code));
+  if (hit && Date.now() - hit.at < GATEWAY_CACHE_MS) return hit.gateway;
+  return findGateway(sql, tenantId, code);
+}
+
+/**
+ * Idempotent per (tenant, idempotency key): repeating a request returns the
+ * first job. The job and its PRINT_JOB_CREATED event are written in one
+ * statement (one round trip, atomic without an explicit transaction).
+ */
+export async function enqueueJob(sql: Queryable, tenantId: string, input: EnqueueInput) {
+  const width = input.payload.paperWidth === "58mm" ? "58mm" : "80mm";
+  let entry = await cachedGatewayAndPrinter(sql, tenantId, input.gatewayCode, input.branch, width);
+
+  const insert = (e: GatewayEntry) => {
+    const payload = { ...input.payload, paperWidth: input.payload.paperWidth ?? e.printer.paper_width };
+    const meta = { idempotency_key: input.idempotencyKey };
+    return sql<(PrintJobRow & { _created: boolean })[]>`
+      with ins as (
+        insert into public.print_jobs
+          (tenant_id, id, order_id, printer_id, gateway_id, job_type, status, payload,
+           requested_by, reprint_of, reprint_reason, idempotency_key)
+        values
+          (${tenantId}, ${newJobId(input.jobType)}, ${input.orderId ?? null}, ${e.printer.id},
+           ${e.gateway.id}, ${input.jobType}, 'QUEUED', ${JSON.stringify(payload)}::jsonb,
+           ${input.requestedBy ?? null}, ${input.reprintOf ?? null}, ${input.reprintReason ?? null},
+           ${input.idempotencyKey})
+        on conflict (tenant_id, idempotency_key) do nothing
+        returning *
+      ), ev as (
+        insert into public.print_job_events
+          (tenant_id, job_id, gateway_id, printer_id, order_id, event_type, actor, detail, meta)
+        select tenant_id, id, gateway_id, printer_id, order_id, 'PRINT_JOB_CREATED',
+               ${input.requestedBy ?? null}, job_type, ${JSON.stringify(meta)}::jsonb
+        from ins
+      )
+      select ins.*, true as _created from ins
+    `;
+  };
+
+  let rows;
+  try {
+    rows = await insert(entry);
+  } catch (error) {
+    // The cached gateway or printer was deleted: look it up again once.
+    if ((error as { code?: string }).code !== "23503") throw error;
+    gatewayCache.delete(gatewayKey(tenantId, input.gatewayCode));
+    entry = await cachedGatewayAndPrinter(sql, tenantId, input.gatewayCode, input.branch, width);
+    rows = await insert(entry);
   }
+  const [created] = rows;
+  if (created) {
+    const { _created: _, ...job } = created;
+    return { job: job as PrintJobRow, created: true };
+  }
+  // Same key already queued (possibly by a request that committed while this
+  // one waited on the conflict): a new statement sees it.
   const [existing] = await sql<PrintJobRow[]>`
     select * from public.print_jobs
     where tenant_id = ${tenantId} and idempotency_key = ${input.idempotencyKey}
@@ -217,7 +275,19 @@ export const UNCERTAIN_ERROR = "UNCERTAIN_STATE_NEEDS_REVIEW";
  * back to the queue (the lost attempt is refunded). PRINTING jobs may have
  * printed, so they are FAILED for the cashier to review instead of reprinted blindly.
  */
-async function recoverStaleJobs(sql: Queryable, tenantId: string, gatewayId: string) {
+const RECOVERY_INTERVAL_MS = 15_000;
+const lastRecovery = new Map<string, number>();
+
+/** Returns how many abandoned claims went back to the queue. */
+async function recoverStaleJobs(sql: Queryable, tenantId: string, gatewayId: string, force = false) {
+  // Stale means 60+ s old, so checking on every claim (several per second when
+  // busy) only costs round trips: once per gateway every 15 s, or whenever the
+  // queue looks empty (an idle gateway still picks abandoned claims up at once).
+  const key = `${tenantId}:${gatewayId}`;
+  const now = Date.now();
+  if (!force && now - (lastRecovery.get(key) ?? 0) < RECOVERY_INTERVAL_MS) return 0;
+  lastRecovery.set(key, now);
+
   const requeued = await sql<PrintJobRow[]>`
     update public.print_jobs set
       status = 'QUEUED', claimed_by = null, claimed_at = null,
@@ -239,9 +309,13 @@ async function recoverStaleJobs(sql: Queryable, tenantId: string, gatewayId: str
   for (const job of abandoned) {
     await addEvent(sql, tenantId, job, "PRINT_FAILED", null, "Abandoned while printing");
   }
+  return requeued.length;
 }
 
-/** Oldest queued job for the gateway, claimed atomically (concurrent workers never share a job). */
+/**
+ * Oldest queued job for the gateway, claimed atomically (concurrent workers
+ * never share a job). Claim and its event are one statement.
+ */
 export async function claimNextJob(
   sql: Queryable,
   tenantId: string,
@@ -249,66 +323,89 @@ export async function claimNextJob(
   worker: string,
 ) {
   await recoverStaleJobs(sql, tenantId, gatewayId);
-  const [next] = await sql<{ id: string }[]>`
-    select id from public.print_jobs
-    where tenant_id = ${tenantId} and gateway_id = ${gatewayId} and status = 'QUEUED'
-    order by created_at, id
-    for update skip locked
-    limit 1
-  `;
-  if (!next) return null;
-  const [job] = await sql<PrintJobRow[]>`
-    update public.print_jobs set
-      status = 'CLAIMED', claimed_by = ${worker}, claimed_at = now(),
-      attempt_count = attempt_count + 1, updated_at = now()
-    where tenant_id = ${tenantId} and id = ${next.id}
-    returning *
-  `;
-  await addEvent(sql, tenantId, job!, "PRINT_JOB_CLAIMED", worker, "Claimed by gateway worker", {
-    gateway_id: gatewayId,
-    worker_id: worker,
-  });
-  return job!;
+  const job = await claimOne(sql, tenantId, gatewayId, worker);
+  if (job) return job;
+  return (await recoverStaleJobs(sql, tenantId, gatewayId, true)) > 0
+    ? claimOne(sql, tenantId, gatewayId, worker)
+    : null;
 }
 
-/** Moves a job between states; null when it is not in one of `from`. */
+async function claimOne(sql: Queryable, tenantId: string, gatewayId: string, worker: string) {
+  const meta = JSON.stringify({ gateway_id: gatewayId, worker_id: worker });
+  const [job] = await sql<PrintJobRow[]>`
+    with next as (
+      select id from public.print_jobs
+      where tenant_id = ${tenantId} and gateway_id = ${gatewayId} and status = 'QUEUED'
+      order by created_at, id
+      for update skip locked
+      limit 1
+    ), upd as (
+      update public.print_jobs p set
+        status = 'CLAIMED', claimed_by = ${worker}, claimed_at = now(),
+        attempt_count = p.attempt_count + 1, updated_at = now()
+      from next
+      where p.tenant_id = ${tenantId} and p.id = next.id
+      returning p.*
+    ), ev as (
+      insert into public.print_job_events
+        (tenant_id, job_id, gateway_id, printer_id, order_id, event_type, actor, detail, meta)
+      select tenant_id, id, gateway_id, printer_id, order_id, 'PRINT_JOB_CLAIMED',
+             ${worker}, 'Claimed by gateway worker', ${meta}::jsonb
+      from upd
+    )
+    select * from upd
+  `;
+  return job ?? null;
+}
+
+/**
+ * Moves a job between states and records the event, in one statement; null
+ * when the job is not in one of `from`.
+ */
 async function transition(
   sql: Queryable,
   tenantId: string,
   id: string,
   from: string[],
   set: ReturnType<Queryable>,
+  eventType: string,
 ) {
   const [job] = await sql<PrintJobRow[]>`
-    update public.print_jobs set ${set}, updated_at = now()
-    where tenant_id = ${tenantId} and id = ${id} and status in ${sql(from)}
-    returning *
+    with upd as (
+      update public.print_jobs set ${set}, updated_at = now()
+      where tenant_id = ${tenantId} and id = ${id} and status in ${sql(from)}
+      returning *
+    ), ev as (
+      insert into public.print_job_events
+        (tenant_id, job_id, gateway_id, printer_id, order_id, event_type, actor, detail)
+      select tenant_id, id, gateway_id, printer_id, order_id, ${eventType}, claimed_by, null
+      from upd
+    )
+    select * from upd
   `;
   return job ?? null;
 }
 
-export async function markPrinting(sql: Queryable, tenantId: string, id: string) {
-  const job = await transition(
+export function markPrinting(sql: Queryable, tenantId: string, id: string) {
+  return transition(
     sql,
     tenantId,
     id,
     ["CLAIMED", "PRINTING"],
     sql`status = 'PRINTING'`,
+    "PRINT_STARTED",
   );
-  if (job) await addEvent(sql, tenantId, job, "PRINT_STARTED", job.claimed_by, null);
-  return job;
 }
 
-export async function completeJob(sql: Queryable, tenantId: string, id: string) {
-  const job = await transition(
+export function completeJob(sql: Queryable, tenantId: string, id: string) {
+  return transition(
     sql,
     tenantId,
     id,
     ["CLAIMED", "PRINTING"],
     sql`status = 'PRINTED', printed_at = now(), error_message = null`,
+    "PRINT_COMPLETED",
   );
-  if (job) await addEvent(sql, tenantId, job, "PRINT_COMPLETED", job.claimed_by, null);
-  return job;
 }
 
 /**

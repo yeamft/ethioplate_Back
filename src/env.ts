@@ -10,6 +10,9 @@ const envSchema = z.object({
   DATABASE_URL: z.string().url(),
   // TLS to Postgres. Defaults to on for Supabase-hosted databases.
   DATABASE_SSL: booleanish.optional(),
+  // Connections this API instance keeps to Postgres. Keep the sum over all
+  // instances below the database's (or pooler's) connection limit.
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(200).default(10),
   // Comma-separated list of allowed browser origins, e.g. "http://localhost:8080,https://app.example.com".
   CORS_ORIGIN: z.string().default("http://localhost:8080"),
   // Set when running behind Caddy/Nginx so request.ip is the client, not the proxy.

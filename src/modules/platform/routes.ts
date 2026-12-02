@@ -92,6 +92,7 @@ export const platformRoutes: FastifyPluginAsyncZod = async (app) => {
         `;
       }
     });
+    app.clearRestaurantModeCache();
     if (!enabled) {
       const tenants = await app.sql<{ id: string }[]>`
         select id from public.tenants where kind = 'restaurant' and slug <> ${DEFAULT_RESTAURANT_SLUG}

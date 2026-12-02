@@ -16,9 +16,9 @@ export function connectionOptions(databaseUrl: string, ssl?: boolean) {
   };
 }
 
-export function createDb(databaseUrl: string, options?: { ssl?: boolean }) {
+export function createDb(databaseUrl: string, options?: { ssl?: boolean; max?: number }) {
   const sql = postgres(databaseUrl, {
-    max: 10,
+    max: options?.max ?? 10,
     idle_timeout: 30,
     connect_timeout: 10,
     ...connectionOptions(databaseUrl, options?.ssl),

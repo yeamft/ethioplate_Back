@@ -8,6 +8,7 @@ import {
   enqueueJob,
   failJob,
   findGateway,
+  findGatewayCached,
   getJob,
   heartbeat,
   listJobs,
@@ -69,12 +70,11 @@ export const printRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (request, reply) => {
-      const result = await app.sql.begin((tx) =>
-        enqueueJob(tx, request.user.tid, {
-          ...request.body,
-          branch: request.body.branch || "Main",
-        }),
-      );
+      // One statement (job + event): no explicit transaction needed.
+      const result = await enqueueJob(app.sql, request.user.tid, {
+        ...request.body,
+        branch: request.body.branch || "Main",
+      });
       if (result.created) pushJob(request.user.tid, result.job.id);
       return reply.code(result.created ? 201 : 200).send(result);
     },
@@ -298,7 +298,7 @@ export const printRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request, reply) => {
       const tenantId = request.user.tid;
-      const gateway = await findGateway(app.sql, tenantId, request.params.code);
+      const gateway = await findGatewayCached(app.sql, tenantId, request.params.code);
       if (!gateway) {
         return reply.code(404).send({
           error: "unknown_gateway",
@@ -306,9 +306,7 @@ export const printRoutes: FastifyPluginAsyncZod = async (app) => {
         });
       }
       const worker = request.body.workerId || request.user.sub;
-      const job = await app.sql.begin((tx) =>
-        claimNextJob(tx, tenantId, gateway.id as string, worker),
-      );
+      const job = await claimNextJob(app.sql, tenantId, gateway.id as string, worker);
       if (job) pushJob(tenantId, job.id);
       return { job };
     },
@@ -354,9 +352,7 @@ export const printRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     );
 
-  transitionRoute("printing", (tenantId, id) =>
-    app.sql.begin((tx) => markPrinting(tx, tenantId, id)),
-  );
+  transitionRoute("printing", (tenantId, id) => markPrinting(app.sql, tenantId, id));
   transitionRoute("fail", (tenantId, id, body) =>
     app.sql.begin((tx) =>
       failJob(tx, tenantId, id, body.error ?? null, body.requeue, body.notPrinted),
@@ -385,7 +381,7 @@ export const printRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request, reply) => {
       const tenantId = request.user.tid;
-      const job = await app.sql.begin((tx) => completeJob(tx, tenantId, request.params.id));
+      const job = await completeJob(app.sql, tenantId, request.params.id);
       if (!job) {
         return reply.code(409).send({
           error: "invalid_state",
@@ -396,7 +392,7 @@ export const printRoutes: FastifyPluginAsyncZod = async (app) => {
       if (!request.body.claimNext) return { job };
 
       const worker = request.body.workerId || request.user.sub;
-      const next = await app.sql.begin((tx) => claimNextJob(tx, tenantId, job.gateway_id, worker));
+      const next = await claimNextJob(app.sql, tenantId, job.gateway_id, worker);
       if (next) pushJob(tenantId, next.id);
       return { job, next };
     },

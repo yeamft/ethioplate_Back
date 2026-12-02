@@ -1,4 +1,5 @@
 import type { Queryable } from "../../db/client.js";
+import { loginLookup, lookupCandidates } from "../auth/login-lookup.js";
 import { findActiveUserById } from "../auth/repository.js";
 import { MANAGER_ROLES } from "../auth/roles.js";
 
@@ -66,11 +67,15 @@ export async function loginPasswordTaken(
   exceptUserId?: string,
 ) {
   const rows = await sql`
-    select 1 from public.profiles
-    where tenant_id = ${tenantId} and active
-      and login_password_hash is not null
-      and login_password_hash = extensions.crypt(${password}, login_password_hash)
-      and id <> ${exceptUserId ?? "00000000-0000-0000-0000-000000000000"}::uuid
+    with cand as materialized (
+      select p.id, p.login_password_hash from public.profiles p
+      where p.tenant_id = ${tenantId} and p.active
+        and p.login_password_hash is not null
+        and p.id <> ${exceptUserId ?? "00000000-0000-0000-0000-000000000000"}::uuid
+        and ${lookupCandidates(sql, tenantId, password)}
+    )
+    select 1 from cand
+    where login_password_hash = extensions.crypt(${password}, login_password_hash)
     limit 1
   `;
   return rows.length > 0;
@@ -121,7 +126,8 @@ export async function insertStaff(
   await writeProfile(sql, tenantId, id, input);
   await sql`
     update public.profiles
-    set login_password_hash = extensions.crypt(${input.password}, extensions.gen_salt('bf', ${BCRYPT_COST}))
+    set login_password_hash = extensions.crypt(${input.password}, extensions.gen_salt('bf', ${BCRYPT_COST})),
+        login_password_lookup = ${loginLookup(tenantId, input.password)}
     where id = ${id}
   `;
   return id;
@@ -150,7 +156,8 @@ export async function updateStaff(
     `;
     await sql`
       update public.profiles
-      set login_password_hash = extensions.crypt(${input.password}, extensions.gen_salt('bf', ${BCRYPT_COST}))
+      set login_password_hash = extensions.crypt(${input.password}, extensions.gen_salt('bf', ${BCRYPT_COST})),
+          login_password_lookup = ${loginLookup(tenantId, input.password)}
       where id = ${id}
     `;
   }
@@ -181,7 +188,7 @@ async function writeProfile(sql: Queryable, tenantId: string, id: string, s: Sta
 
 export async function deactivateStaff(sql: Queryable, id: string) {
   await sql`
-    update public.profiles set active = false, login_password_hash = null, updated_at = now()
+    update public.profiles set active = false, login_password_hash = null, login_password_lookup = null, updated_at = now()
     where id = ${id}
   `;
 }

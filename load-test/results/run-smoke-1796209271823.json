@@ -1,0 +1,302 @@
+{
+  "label": "smoke",
+  "at": "2026-12-02T11:01:11.822Z",
+  "config": {
+    "restaurants": 3,
+    "devices": 63,
+    "durationS": 20,
+    "poolMax": 10,
+    "speed": 3
+  },
+  "handshakeMs": {
+    "n": 45,
+    "p50": 1642,
+    "p95": 1953,
+    "p99": 2050,
+    "max": 2050,
+    "avg": 1695
+  },
+  "reconnectStorm": {
+    "handshakeMs": {
+      "n": 57,
+      "p50": 331,
+      "p95": 436,
+      "p99": 437,
+      "max": 437,
+      "avg": 332
+    },
+    "socketsBackMs": 915,
+    "floorReloadedMs": 1821
+  },
+  "http": {
+    "initial-load GET /orders/live": {
+      "n": 63,
+      "p50": 2174,
+      "p95": 2779,
+      "p99": 3206,
+      "max": 3206,
+      "avg": 1995
+    },
+    "steady PUT /orders (create)": {
+      "n": 78,
+      "p50": 1062,
+      "p95": 1647,
+      "p99": 1904,
+      "max": 1904,
+      "avg": 1107
+    },
+    "steady PUT /orders (kitchen ready)": {
+      "n": 60,
+      "p50": 904,
+      "p95": 1493,
+      "p99": 2206,
+      "max": 2206,
+      "avg": 992
+    },
+    "steady GET /orders/live": {
+      "n": 14,
+      "p50": 915,
+      "p95": 1229,
+      "p99": 1229,
+      "max": 1229,
+      "avg": 858
+    },
+    "steady GET /orders (history page)": {
+      "n": 4,
+      "p50": 802,
+      "p95": 1210,
+      "p99": 1210,
+      "max": 1210,
+      "avg": 868
+    },
+    "steady PUT /orders (bill)": {
+      "n": 24,
+      "p50": 928,
+      "p95": 1198,
+      "p99": 1378,
+      "max": 1378,
+      "avg": 948
+    },
+    "steady PUT /orders (add lines)": {
+      "n": 16,
+      "p50": 949,
+      "p95": 1513,
+      "p99": 1513,
+      "max": 1513,
+      "avg": 962
+    },
+    "steady GET /payments (7 days)": {
+      "n": 6,
+      "p50": 768,
+      "p95": 1021,
+      "p99": 1021,
+      "max": 1021,
+      "avg": 756
+    },
+    "steady PUT /orders (close)": {
+      "n": 6,
+      "p50": 840,
+      "p95": 1371,
+      "p99": 1371,
+      "max": 1371,
+      "avg": 916
+    },
+    "steady PUT /payments": {
+      "n": 2,
+      "p50": 1091,
+      "p95": 1091,
+      "p99": 1091,
+      "max": 1091,
+      "avg": 1006
+    },
+    "hot-orders PUT /orders (hot)": {
+      "n": 30,
+      "p50": 1368,
+      "p95": 2350,
+      "p99": 2432,
+      "max": 2432,
+      "avg": 1385
+    },
+    "reconnect-storm GET /orders/live": {
+      "n": 63,
+      "p50": 771,
+      "p95": 874,
+      "p99": 903,
+      "max": 903,
+      "avg": 736
+    }
+  },
+  "httpErrors": {
+    "initial-load GET /orders/live -> 500": 23,
+    "steady PUT /orders (create) -> 500": 44,
+    "steady PUT /orders (kitchen ready) -> 500": 45,
+    "steady GET /orders/live -> 500": 5,
+    "steady GET /orders (history page) -> 500": 1,
+    "steady PUT /orders (bill) -> 500": 19,
+    "steady PUT /orders (add lines) -> 500": 12,
+    "steady GET /payments (7 days) -> 500": 3,
+    "steady PUT /payments -> 500": 1,
+    "steady PUT /orders (close) -> 500": 4,
+    "hot-orders PUT /orders (hot) -> 500": 17,
+    "reconnect-storm GET /orders/live -> 500": 6
+  },
+  "throughput": {
+    "ordersSavedPerSec": 3.3,
+    "requestsPerSec": 10.5
+  },
+  "realtime": {
+    "pushLatencyMs": {
+      "n": 940,
+      "p50": 1327,
+      "p95": 1880,
+      "p99": 2110,
+      "max": 2415,
+      "avg": 1385
+    },
+    "pushDelivery": "940/1386 (67.82%)",
+    "relayLatencyMs": {
+      "n": 366,
+      "p50": 2,
+      "p95": 3,
+      "p99": 4,
+      "max": 4,
+      "avg": 2
+    }
+  },
+  "correctness": {
+    "runOrders": 34,
+    "lostLines": 34,
+    "ordersWithLoss": 13,
+    "leaks": []
+  },
+  "login": {
+    "status": {
+      "200": 10,
+      "429": 4
+    },
+    "latencyMs": {
+      "n": 14,
+      "p50": 377,
+      "p95": 698,
+      "p99": 698,
+      "max": 698,
+      "avg": 355
+    }
+  },
+  "counters": {
+    "socket connect_error: unavailable": 24,
+    "orders saved": 66,
+    "relay sent": 34,
+    "relay received": 366,
+    "push received": 961,
+    "save failed (500)": 141,
+    "payments saved": 1,
+    "version conflicts (merged + retried)": 7
+  },
+  "server": {
+    "peakCpuPct": 75,
+    "avgSteadyCpuPct": 11,
+    "peakRssMb": 303,
+    "peakDbConnections": 24,
+    "errorLogLines": 206,
+    "sampleErrors": [
+      "{\"level\":50,\"time\":1796209221521,\"pid\":112571,\"hostname\":\"yeamft-linux\",\"err\":{\"type\":\"PostgresError\",\"message\":\"(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\",\"stack\":\"PostgresError: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\\n    at ErrorResponse (file:///home/yeamft/Development/Personal/ethi",
+      "{\"level\":50,\"time\":1796209221522,\"pid\":112571,\"hostname\":\"yeamft-linux\",\"err\":{\"type\":\"PostgresError\",\"message\":\"(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\",\"stack\":\"PostgresError: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\\n    at ErrorResponse (file:///home/yeamft/Development/Personal/ethi",
+      "{\"level\":50,\"time\":1796209221524,\"pid\":112571,\"hostname\":\"yeamft-linux\",\"err\":{\"type\":\"PostgresError\",\"message\":\"(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\",\"stack\":\"PostgresError: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\\n    at ErrorResponse (file:///home/yeamft/Development/Personal/ethi",
+      "{\"level\":50,\"time\":1796209221528,\"pid\":112571,\"hostname\":\"yeamft-linux\",\"err\":{\"type\":\"PostgresError\",\"message\":\"(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\",\"stack\":\"PostgresError: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\\n    at ErrorResponse (file:///home/yeamft/Development/Personal/ethi",
+      "{\"level\":50,\"time\":1796209221528,\"pid\":112571,\"hostname\":\"yeamft-linux\",\"err\":{\"type\":\"PostgresError\",\"message\":\"(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\",\"stack\":\"PostgresError: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15\\n    at ErrorResponse (file:///home/yeamft/Development/Personal/ethi"
+    ]
+  },
+  "topStatements": [
+    {
+      "calls": 34,
+      "totalMs": 2013,
+      "meanMs": 59.22,
+      "query": "insert into public.order_counters (tenant_id, last_no) values ($1, $4 + $2) on conflict (tenant_id) do update set last_no = public.order_counters.last_n"
+    },
+    {
+      "calls": 73,
+      "totalMs": 1882,
+      "meanMs": 25.78,
+      "query": "select id, tenant_id, version, order_no from public.orders where id in ($1) order by id for update"
+    },
+    {
+      "calls": 108,
+      "totalMs": 746,
+      "meanMs": 6.91,
+      "query": "select o.* from public.orders o where o.tenant_id = $1 and ( o.status in ($2,$3,$4,$5,$6) or ( o.status in ($7,$8,$9) "
+    },
+    {
+      "calls": 11,
+      "totalMs": 662,
+      "meanMs": 60.23,
+      "query": "select p.id, p.tenant_id, coalesce(p.email, u.email) as email, p.name, p.role, p.branch, p.avatar, p.staff_sales_all, p.assigned_store, p.assigned_inventor"
+    },
+    {
+      "calls": 55,
+      "totalMs": 227,
+      "meanMs": 4.13,
+      "query": "insert into public.\"orders\" (\"id\", \"area\", \"items\", \"order_no\", \"ordered_by_waiter\", \"payment_status\", \"ref\", \"sent_at\", \"source\", \"station_tickets\", \"status\", "
+    },
+    {
+      "calls": 1,
+      "totalMs": 185,
+      "meanMs": 184.94,
+      "query": "select p.id, p.tenant_id, coalesce(p.email, u.email) as email, p.name, p.role, p.branch, p.avatar, p.staff_sales_all, p.assigned_store, p.assigned_inventor"
+    },
+    {
+      "calls": 1,
+      "totalMs": 143,
+      "meanMs": 143.24,
+      "query": "SELECT e.name, n.nspname AS schema, e.default_version, x.extversion AS installed_version, e.comment, ev.schema AS default_version_schema FROM pg_a"
+    },
+    {
+      "calls": 5,
+      "totalMs": 54,
+      "meanMs": 10.79,
+      "query": "select module_key, record_id, data from public.module_records where tenant_id = $1 and module_key in ($2) and active order by module_key, position, "
+    },
+    {
+      "calls": 2,
+      "totalMs": 33,
+      "meanMs": 16.51,
+      "query": "CREATE OR REPLACE FUNCTION pg_temp.count_estimate( query text ) RETURNS integer LANGUAGE plpgsql AS $$ DECLARE plan jsonb; BEGIN EXECUTE 'EXPLAIN (F"
+    },
+    {
+      "calls": 4,
+      "totalMs": 32,
+      "meanMs": 7.96,
+      "query": "select module_key, record_id, data from public.module_records where tenant_id = $1 and module_key in ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$1"
+    },
+    {
+      "calls": 5,
+      "totalMs": 29,
+      "meanMs": 5.86,
+      "query": "SELECT * FROM pgbouncer.get_auth($1)"
+    },
+    {
+      "calls": 3,
+      "totalMs": 29,
+      "meanMs": 9.55,
+      "query": "SELECT con.oid as id, con.conname as constraint_name, con.confdeltype as deletion_action, con.confupdtype as update_action, rel.oid as source_id, ns"
+    },
+    {
+      "calls": 2,
+      "totalMs": 28,
+      "meanMs": 14.09,
+      "query": "with table_privileges as ( select c.oid as relation_id, nc.nspname as schema, c.relname as name, case when c.relkind = $1 then $2 when c.relkind"
+    },
+    {
+      "calls": 3,
+      "totalMs": 23,
+      "meanMs": 7.59,
+      "query": "select t.oid::int8 as id, t.typname as name, n.nspname as schema, format_type (t.oid, $1) as format, coalesce( ( select jsonb_agg(e."
+    },
+    {
+      "calls": 3,
+      "totalMs": 23,
+      "meanMs": 7.72,
+      "query": "select count(*)::int as total from public.orders o where o.tenant_id = $1 and ( (o.created_at >= (($2::date - $6)::timestamp at time zone $7) "
+    }
+  ]
+}

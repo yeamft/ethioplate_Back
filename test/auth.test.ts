@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { LightMyRequestResponse } from "fastify";
 import { REFRESH_COOKIE } from "../src/modules/auth/routes.js";
-import { buildTestApp, createStaff, startTestDb, type TestDb } from "./helpers.js";
+import { accessTokenFor, buildTestApp, createStaff, startTestDb, type TestDb } from "./helpers.js";
 
 // Seeded by supabase/migrations/020_seed_admin_user.sql
 const ADMIN = { email: "manager@example.com", password: "manager123" };
@@ -174,6 +174,75 @@ describe("POST /auth/login/password (password-only POS login)", () => {
     assert.equal(res.json().error, "ambiguous_password");
     assert.equal(refreshCookieOf(res), undefined);
     await app.close();
+  });
+
+  test("stores a keyed lookup on first sign-in; a changed password drops it", async () => {
+    const id = await createStaff(testDb.sql, {
+      email: "waiter.lookup@example.com",
+      password: "account-pass-2",
+      name: "Lookup",
+      loginPassword: "5150",
+    });
+    const app = await buildTestApp(testDb);
+    const login = (password: string) =>
+      app.inject({ method: "POST", url: "/auth/login/password", payload: { password } });
+    const lookupOf = async () =>
+      (await testDb.sql<{ l: string | null }[]>`
+        select login_password_lookup as l from public.profiles where id = ${id}`)[0]!.l;
+
+    assert.equal(await lookupOf(), null, "created outside the API: no lookup yet");
+    assert.equal((await login("5150")).statusCode, 200);
+    const lookup = await lookupOf();
+    assert.ok(lookup && !lookup.includes("5150"), "lookup is stored and does not reveal the PIN");
+    assert.equal((await login("5150")).statusCode, 200, "signs in through the lookup");
+
+    // Any writer that changes the hash without a lookup clears the old one.
+    await testDb.sql`
+      update public.profiles set login_password_hash = extensions.crypt('6160', extensions.gen_salt('bf'))
+      where id = ${id}`;
+    assert.equal(await lookupOf(), null);
+    assert.equal((await login("5150")).statusCode, 401, "the old PIN stops working");
+    assert.equal((await login("6160")).statusCode, 200, "the new PIN works");
+    await app.close();
+  });
+
+  test("a whole restaurant can sign in from one IP; wrong passwords are limited", async () => {
+    // Own database: profiles left over from other tests have no lookup yet and
+    // would each cost a bcrypt check per sign-in (the path before migration 0014).
+    const db = await startTestDb();
+    const pins = Array.from({ length: 15 }, (_, i) => `90${String(i).padStart(4, "0")}`);
+    const app = await buildTestApp(db);
+    const admin = await accessTokenFor(app, ADMIN.email, ADMIN.password);
+    // Created on the Staff page (through the API), as a manager would.
+    for (const [i, pin] of pins.entries()) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/staff",
+        headers: { authorization: `Bearer ${admin}` },
+        payload: { name: `Crowd ${i}`, role: "Waiter", password: pin },
+      });
+      assert.equal(res.statusCode, 201, res.body);
+    }
+    const login = (password: string) =>
+      app.inject({ method: "POST", url: "/auth/login/password", payload: { password } });
+
+    const results = await Promise.all(pins.map((pin) => login(pin)));
+    assert.deepEqual(
+      results.map((r) => r.statusCode),
+      pins.map(() => 200),
+      "15 waiters on the same Wi-Fi all get in (the old limit allowed 10 a minute)",
+    );
+
+    let attempts = 0;
+    let status = 401;
+    while (status === 401 && attempts < 40) {
+      status = (await login(`wrong-${attempts}`)).statusCode;
+      attempts++;
+    }
+    assert.equal(status, 429, "repeated wrong passwords are refused");
+    assert.ok(attempts <= 21, `refused after at most 20 wrong passwords (took ${attempts})`);
+    await app.close();
+    await db.stop();
   });
 });
 
