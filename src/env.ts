@@ -28,6 +28,10 @@ const envSchema = z.object({
   // "none" only if they cannot (e.g. *.vercel.app + api.example.com); requires HTTPS, and
   // some browsers block such third-party cookies, so prefer a shared domain.
   COOKIE_SAME_SITE: z.enum(["strict", "lax", "none"]).default("strict"),
+  // When the API is proxied under a path prefix (e.g. Vercel rewrites /api/* -> this server),
+  // set this to that prefix so the refresh cookie path matches what the browser sees.
+  // e.g. COOKIE_PATH_PREFIX=/api
+  COOKIE_PATH_PREFIX: z.string().default(""),
 });
 
 export type Env = z.infer<typeof envSchema>;

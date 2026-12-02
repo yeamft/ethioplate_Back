@@ -46,6 +46,7 @@ export type BuildAppOptions = {
     | "REFRESH_TOKEN_TTL_DAYS"
     | "COOKIE_SECURE"
     | "COOKIE_SAME_SITE"
+    | "COOKIE_PATH_PREFIX"
   >;
   db: Db;
   sql: Sql;
@@ -111,6 +112,7 @@ export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }: 
     cookieSecure:
       env.COOKIE_SAME_SITE === "none" || (env.COOKIE_SECURE ?? env.NODE_ENV === "production"),
     cookieSameSite: env.COOKIE_SAME_SITE,
+    cookiePathPrefix: env.COOKIE_PATH_PREFIX,
   });
   await app.register(orderRoutes);
   await app.register(paymentRoutes);

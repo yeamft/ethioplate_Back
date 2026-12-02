@@ -17,6 +17,7 @@ export const testEnv: BuildAppOptions["env"] = {
   REFRESH_TOKEN_TTL_DAYS: 30,
   COOKIE_SECURE: false,
   COOKIE_SAME_SITE: "strict",
+  COOKIE_PATH_PREFIX: "",
 };
 
 /**

@@ -25,6 +25,7 @@ export type AuthRoutesOptions = {
   refreshTokenTtlDays: number;
   cookieSecure: boolean;
   cookieSameSite: "strict" | "lax" | "none";
+  cookiePathPrefix: string;
 };
 
 const staffUserSchema = z.object({
@@ -63,13 +64,14 @@ const invalidCredentials = (reply: FastifyReply) =>
 
 export const authRoutes: FastifyPluginAsyncZod<AuthRoutesOptions> = async (app, opts) => {
   const refreshTtlMs = opts.refreshTokenTtlDays * 24 * 60 * 60 * 1000;
+  const cookiePath = `${opts.cookiePathPrefix}/auth`;
 
   const setRefreshCookie = (reply: FastifyReply, token: string) =>
     reply.setCookie(REFRESH_COOKIE, token, {
       httpOnly: true,
       secure: opts.cookieSecure,
       sameSite: opts.cookieSameSite,
-      path: "/auth",
+      path: cookiePath,
       maxAge: Math.floor(refreshTtlMs / 1000),
     });
     // new
@@ -81,7 +83,7 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRoutesOptions> = async (app, 
       httpOnly: true,
       secure: opts.cookieSecure,
       sameSite: opts.cookieSameSite,
-      path: "/auth",
+      path: cookiePath,
     });
 
   async function issueRefreshToken(
