@@ -1,6 +1,7 @@
 import cookie from "@fastify/cookie";
 import jwt from "@fastify/jwt";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { restaurantEnabled } from "../modules/platform/settings.js";
 
 // Claims carried in every access token. Kept small: anything that can change
 // (name, assignments, active flag) is read fresh from the database.
@@ -83,6 +84,13 @@ export async function registerAuth(app: FastifyInstance, opts: AuthPluginOptions
     }
     // Platform accounts manage restaurants; they have no restaurant data of their own.
     const route = request.routeOptions.url ?? request.url;
+    if (!route.startsWith("/platform") && !route.startsWith("/auth") &&
+        !await restaurantEnabled(app.sql, request.user.tid)) {
+      return reply.code(403).send({
+        error: "multi_restaurant_disabled",
+        message: "Multi-restaurant mode is disabled. Contact a platform administrator.",
+      });
+    }
     if (tenant.platform && !route.startsWith("/platform") && !route.startsWith("/auth")) {
       return reply.code(403).send({
         error: "platform_account",

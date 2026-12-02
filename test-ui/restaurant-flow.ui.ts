@@ -99,6 +99,9 @@ async function newDevice(name: string) {
   const page = await context.newPage();
   page.on("pageerror", (e) => problems.push(`[${name}] page crashed: ${e.message.slice(0, 200)}`));
   page.on("console", (m) => {
+    if (m.type() === "warning" && m.text().includes("No active session; pausing sync")) {
+      problems.push(`[${name}] unexpected session warning: ${m.text()}`);
+    }
     // Failed loads are reported (with their URL) by the request handlers.
     if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) {
       problems.push(`[${name}] console: ${m.text().slice(0, 200)}`);
@@ -159,6 +162,35 @@ after(async () => {
   if (vite?.pid) process.kill(-vite.pid, "SIGTERM");
   await app?.close();
   await db?.stop();
+});
+
+test("cached restaurant branding does not cause a login hydration mismatch", async () => {
+  const page = await newDevice("cached-branding");
+  const moduleRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith(`${apiUrl}/modules/`)) moduleRequests.push(request.url());
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("ep_restaurant_profile", JSON.stringify({
+      name: "TAL", shortName: "TAL", logoUrl: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    }));
+  });
+  await page.route(`${apiUrl}/public/default/profile`, (route) => route.fulfill({
+    json: { profile: null, restaurant: { slug: "default", name: "Live Restaurant" } },
+  }));
+  await page.goto(`${WEB}/login`, { waitUntil: "networkidle" });
+  await page.locator("#pwd").waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Live Restaurant", exact: true }).count(), 1);
+  assert.equal(await page.getByRole("heading", { name: "TAL", exact: true }).count(), 0);
+  assert.equal(moduleRequests.length, 0, "signed-out pages must not request protected module data");
+  await signIn(page, "cached-branding", "manager123");
+  await waitFor(() => moduleRequests.some((url) => url.includes("/modules/records?")), 10_000, "module sync after sign-in");
+  const beforeReload = moduleRequests.length;
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForURL(/\/app/);
+  await waitFor(() => moduleRequests.length > beforeReload, 10_000, "module sync after session restoration");
+  assert.equal(problems.length, 0, problems.join("\n"));
+  await page.close();
 });
 
 test("two devices sign in through the login screen", async () => {
@@ -412,6 +444,8 @@ test("platform: a platform admin creates a restaurant from the Restaurants page"
   // The console opens on its overview; restaurants are one section of it.
   await mgr.getByRole("link", { name: "Restaurants", exact: true }).first().click();
   await mgr.waitForURL(/\/app\/platform\/restaurants/);
+  await mgr.getByRole("button", { name: "Enable multi-restaurant", exact: true }).click();
+  await mgr.getByRole("button", { name: "Disable multi-restaurant", exact: true }).waitFor();
   await mgr.getByRole("button", { name: /New restaurant/ }).click();
   await mgr.getByLabel("Restaurant name", { exact: true }).fill(GRILL.name);
   // The code is suggested from the name.

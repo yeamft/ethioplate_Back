@@ -15,7 +15,7 @@ let platformToken: string;
 let plainToken: string;
 
 before(async () => {
-  testDb = await startTestDb();
+  testDb = await startTestDb({ multiRestaurant: true });
   app = await buildTestApp(testDb);
   await testDb.sql`
     insert into public.platform_admins (user_id)

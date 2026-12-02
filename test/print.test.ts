@@ -16,7 +16,7 @@ let waiter: string; // staff, not an operator
 let otherCashier: string; // print operator, tenant B
 
 before(async () => {
-  testDb = await startTestDb();
+  testDb = await startTestDb({ multiRestaurant: true });
   await createStaff(testDb.sql, {
     email: "cashier@a.example",
     password: "cash-pass",

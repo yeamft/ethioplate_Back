@@ -6,7 +6,7 @@ import { buildTestApp, startTestDb, type TestDb } from "./helpers.js";
 let testDb: TestDb;
 
 before(async () => {
-  testDb = await startTestDb();
+  testDb = await startTestDb({ multiRestaurant: true });
 });
 
 after(async () => {

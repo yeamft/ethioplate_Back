@@ -17,7 +17,7 @@ let tokenB: string;
 let tenantB: string;
 
 before(async () => {
-  testDb = await startTestDb();
+  testDb = await startTestDb({ multiRestaurant: true });
   tenantB = await createTenant(testDb.sql, "tenant-b");
   await createStaff(testDb.sql, {
     email: "store@b.example",

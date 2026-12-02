@@ -3,6 +3,7 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { findActiveTenantIdBySlug } from "../auth/repository.js";
 import { guestOrderRow } from "../catalog/collections.js";
+import { readPlatformSettings } from "../platform/settings.js";
 
 // Unauthenticated endpoints for the guest QR menu (/m/:table) and the login
 // screen. Everything is scoped by the restaurant's slug and rate-limited.
@@ -23,6 +24,14 @@ const sameHash = (a: string, b: string) =>
 
 export const publicRoutes: FastifyPluginAsyncZod = async (app) => {
   const notFound = { error: "not_found", message: "Restaurant not found" };
+
+  app.get("/public/config", {
+    config: publicRateLimit,
+    schema: { response: { 200: z.object({
+      multiRestaurantEnabled: z.boolean(),
+      defaultRestaurantSlug: z.string(),
+    }) } },
+  }, async () => readPlatformSettings(app.sql));
 
   app.get(
     "/public/:tenant/profile",

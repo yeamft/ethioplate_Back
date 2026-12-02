@@ -74,15 +74,35 @@ Staff page, or create your own Administrator and remove that account:
 
 ```bash
 npm run admin:create -- --email=owner@example.com --name="Owner Name"
-# a new restaurant (multi-tenant): give it a slug and a name
+# after enabling multi-restaurant mode in Platform → Restaurants:
+# give the new restaurant a slug and a name
 npm run admin:create -- --slug=addis-grill --restaurant="Addis Grill" --email=... --name=...
 ```
 
 The password comes from `ADMIN_PASSWORD` or a prompt (min 8 characters). The new account signs
-in by email + password, or by password alone on the POS screen. A client build serves one
-restaurant, chosen by `VITE_TENANT_SLUG` (default `default`).
+in by email + password, or by password alone on the POS screen. Single-restaurant mode
+always uses `default`. In multi-restaurant mode, the device remembers its selected
+restaurant; `VITE_TENANT_SLUG` can supply the initial choice.
 
 ## Platform (many restaurants)
+
+Multi-restaurant mode is **off by default** (migration `0013_multi_restaurant_mode.sql`).
+Apply pending migrations before starting the updated API. Only a platform administrator
+can enable it under **Platform → Restaurants → Enable multi-restaurant**. Ordinary
+restaurant Administrators cannot change this setting.
+
+While disabled, POS sign-in uses the `default` restaurant without asking for a code or
+showing a restaurant switch. Other restaurants cannot sign in, use the API, connect to
+live updates, or serve guest menus/orders. Turning the mode off revokes their staff
+refresh sessions and disconnects their live connections, preserving all restaurant data.
+Platform administrators retain email sign-in and console access so they can enable it
+again. Creating additional restaurants (including with `admin:create`) requires the mode
+to be enabled.
+
+`GET /public/config` exposes the mode and default restaurant code for the login screen.
+`GET /platform/settings` reads the saved setting; `PATCH /platform/settings` with
+`{ "multiRestaurantEnabled": true }` changes it. Both platform routes require platform
+administrator access, checked against the database on each request.
 
 Every restaurant is a row in `tenants` (`slug` is the restaurant code staff enter at
 sign-in) and every operational row carries its `tenant_id`. Platform administrators

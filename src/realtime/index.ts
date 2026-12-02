@@ -3,6 +3,7 @@ import { Server, type Socket } from "socket.io";
 import type { Queryable } from "../db/client.js";
 import { ident } from "../db/tenant-upsert.js";
 import { findActiveUserById } from "../modules/auth/repository.js";
+import { restaurantEnabled } from "../modules/platform/settings.js";
 import type { AccessTokenClaims } from "../plugins/auth.js";
 
 // Live updates for signed-in staff, replacing Supabase Realtime.
@@ -215,7 +216,8 @@ export function registerRealtime(
 
 async function stillAllowed(sql: Queryable, claims: AccessTokenClaims) {
   const user = await findActiveUserById(sql, claims.sub);
-  return Boolean(user && user.tenantId === claims.tid && user.role === claims.role);
+  return Boolean(user && user.tenantId === claims.tid && user.role === claims.role &&
+    await restaurantEnabled(sql, claims.tid));
 }
 
 function isOpsEvent(value: unknown): value is Record<string, unknown> {

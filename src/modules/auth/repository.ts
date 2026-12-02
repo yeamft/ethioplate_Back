@@ -1,4 +1,5 @@
 import type { Queryable } from "../../db/client.js";
+import { restaurantModeAllows } from "../platform/settings.js";
 
 export type StaffUser = {
   id: string;
@@ -59,6 +60,8 @@ const toStaffUser = (row: StaffRow): StaffUser => ({
 const SIGN_IN_ALLOWED = (sql: Queryable) => sql`
   p.active
   and t.active
+  and (${restaurantModeAllows(sql)}
+       or exists (select 1 from public.platform_admins pa where pa.user_id = p.id))
   and u.deleted_at is null
   and (u.banned_until is null or u.banned_until <= now())
 `;
@@ -130,8 +133,9 @@ export async function findActiveUserById(sql: Queryable, id: string) {
 
 export async function findActiveTenantIdBySlug(sql: Queryable, slug: string) {
   const rows = await sql<{ id: string }[]>`
-    select id from public.tenants
-    where slug = ${slug} and active and kind = 'restaurant' limit 1
+    select t.id from public.tenants t
+    where t.slug = ${slug} and t.active and t.kind = 'restaurant'
+      and ${restaurantModeAllows(sql)} limit 1
   `;
   return rows[0]?.id ?? null;
 }

@@ -29,7 +29,7 @@ let tokenB: string;
 const sockets: Socket[] = [];
 
 before(async () => {
-  testDb = await startTestDb();
+  testDb = await startTestDb({ multiRestaurant: true });
   await createStaff(testDb.sql, {
     email: "waiter@a.example",
     password: "wait-pass",

@@ -23,7 +23,7 @@ export const testEnv: BuildAppOptions["env"] = {
  * In-process Postgres (PGlite) exposed over the wire protocol, with every
  * migration applied, so tests exercise the real SQL without Docker.
  */
-export async function startTestDb(options: { migrate?: boolean } = {}) {
+export async function startTestDb(options: { migrate?: boolean; multiRestaurant?: boolean } = {}) {
   const pg = await PGlite.create({ extensions: { pgcrypto } });
   const server = new PGLiteSocketServer({ db: pg, host: "127.0.0.1", port: 0 });
   await server.start();
@@ -33,6 +33,9 @@ export async function startTestDb(options: { migrate?: boolean } = {}) {
     onnotice: () => {},
   });
   if (options.migrate !== false) await runMigrations(sql);
+  if (options.multiRestaurant) {
+    await sql`update public.platform_settings set multi_restaurant_enabled = true where id = true`;
+  }
 
   return {
     sql: sql as Sql,

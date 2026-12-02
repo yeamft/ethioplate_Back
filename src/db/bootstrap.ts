@@ -2,6 +2,7 @@ import type { Queryable, Sql } from "./client.js";
 import { findUserByEmailPassword } from "../modules/auth/repository.js";
 import { makeAvatar } from "../modules/staff/assignment.js";
 import { emailInUse, insertStaff, loginPasswordTaken } from "../modules/staff/repository.js";
+import { readPlatformSettings } from "../modules/platform/settings.js";
 
 /** Account seeded by legacy migration 020 with a password that is in the repository. */
 export const SEEDED_ADMIN = { email: "manager@example.com", password: "manager123" } as const;
@@ -93,6 +94,11 @@ export async function createRestaurantAdmin(
       }
       let tenantId = existing?.id;
       if (!tenantId) {
+        // Lock against a concurrent mode change before provisioning another restaurant.
+        await tx`select id from public.platform_settings where id = true for update`;
+        if (!(await readPlatformSettings(tx)).multiRestaurantEnabled) {
+          throw refused("multi_restaurant_disabled", "Enable multi-restaurant mode in the Platform Admin dashboard first.");
+        }
         const name = input.name?.trim();
         if (!name) throw refused("invalid_name", "A restaurant name is required for a new slug.");
         const [created] = await tx<{ id: string }[]>`

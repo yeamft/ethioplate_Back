@@ -19,7 +19,7 @@ let waiterToken: string; // default tenant, Waiter
 let otherTenantToken: string; // second tenant, Administrator
 
 before(async () => {
-  testDb = await startTestDb();
+  testDb = await startTestDb({ multiRestaurant: true });
   await createStaff(testDb.sql, {
     email: "waiter@example.com",
     password: "waiter-pass",

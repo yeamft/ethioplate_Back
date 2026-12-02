@@ -3,6 +3,7 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { createPlatformAdmin, createRestaurantAdmin } from "../../db/bootstrap.js";
 import { loginPasswordTaken, revokeSessions } from "../staff/repository.js";
+import { DEFAULT_RESTAURANT_SLUG, readPlatformSettings } from "./settings.js";
 
 // Platform administration: the restaurants hosted on this EthioPlate install.
 // Only accounts listed in public.platform_admins may use these routes; the
@@ -37,6 +38,7 @@ const STATUS: Record<string, 400 | 409> = {
   slug_taken: 409,
   email_in_use: 409,
   password_in_use: 409,
+  multi_restaurant_disabled: 409,
 };
 
 const iso = (value: unknown) =>
@@ -57,6 +59,47 @@ export const platformRoutes: FastifyPluginAsyncZod = async (app) => {
         .send({ error: "forbidden", message: "Only platform administrators can do this" });
     }
   }
+
+  const settingsSchema = z.object({
+    multiRestaurantEnabled: z.boolean(),
+    defaultRestaurantSlug: z.string(),
+  });
+
+  app.get("/platform/settings", {
+    preHandler: platformAdminsOnly,
+    schema: { response: { 200: settingsSchema } },
+  }, async () => readPlatformSettings(app.sql));
+
+  app.patch("/platform/settings", {
+    preHandler: platformAdminsOnly,
+    schema: {
+      body: z.object({ multiRestaurantEnabled: z.boolean() }).strict(),
+      response: { 200: settingsSchema },
+    },
+  }, async (request) => {
+    const enabled = request.body.multiRestaurantEnabled;
+    await app.sql.begin(async (tx) => {
+      await tx`
+        update public.platform_settings
+        set multi_restaurant_enabled = ${enabled}, updated_at = now() where id = true
+      `;
+      if (!enabled) {
+        await tx`
+          update public.auth_refresh_tokens set revoked_at = now()
+          where revoked_at is null and tenant_id in (
+            select id from public.tenants where kind = 'restaurant' and slug <> ${DEFAULT_RESTAURANT_SLUG}
+          ) and user_id not in (select user_id from public.platform_admins)
+        `;
+      }
+    });
+    if (!enabled) {
+      const tenants = await app.sql<{ id: string }[]>`
+        select id from public.tenants where kind = 'restaurant' and slug <> ${DEFAULT_RESTAURANT_SLUG}
+      `;
+      for (const tenant of tenants) app.realtime.disconnectTenant(tenant.id);
+    }
+    return readPlatformSettings(app.sql);
+  });
 
   async function listRestaurants(id?: string) {
     const rows = await app.sql<
