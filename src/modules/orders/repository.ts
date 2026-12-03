@@ -36,6 +36,14 @@ export type OrdersPageQuery = {
   toDate?: string;
 };
 
+/** Resolve cached ids without the live feed's history cutoff. */
+export async function listOrdersByIds(sql: Queryable, tenantId: string, ids: string[]) {
+  return sql`
+    select ${sql.unsafe(SELECT_COLUMNS)} from public.orders o
+    where o.tenant_id = ${tenantId} and o.id in ${sql(ids)}
+  `;
+}
+
 /**
  * Paged order history, newest activity first.
  *

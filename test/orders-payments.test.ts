@@ -100,6 +100,41 @@ async function backdateOrder(id: string, createdAt: string, updatedAt = createdA
 }
 
 describe("orders", () => {
+  test("cached order lookup requires authentication and bounds the request size", async () => {
+    const anonymous = await app.inject({
+      method: "POST", url: "/orders/lookup", payload: { ids: ["cached"] },
+    });
+    assert.equal(anonymous.statusCode, 401);
+    for (const ids of [[], Array.from({ length: 201 }, (_, i) => String(i))]) {
+      const response = await app.inject({
+        method: "POST", url: "/orders/lookup", headers: auth(waiterToken), payload: { ids },
+      });
+      assert.equal(response.statusCode, 400);
+    }
+  });
+
+  test("cached lookup distinguishes direct DB deletion from old history and isolates tenants", async () => {
+    await putOrders(waiterToken, [
+      orderRow("lookup-deleted"),
+      orderRow("lookup-history", { status: "CLOSED", payment_status: "Paid" }),
+    ]);
+    await putOrders(otherTenantToken, [orderRow("lookup-other-tenant")]);
+    await backdateOrder("lookup-history", "2020-01-01T10:00:00.000Z");
+    await testDb.sql`delete from public.orders where id = 'lookup-deleted'`;
+    const live = await getLive(waiterToken);
+    assert.ok(!live.some((row) => row.id === "lookup-history"));
+    const response = await app.inject({
+      method: "POST",
+      url: "/orders/lookup",
+      headers: auth(waiterToken),
+      payload: { ids: ["lookup-deleted", "lookup-history", "lookup-other-tenant"] },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json().rows.map((row: { id: string }) => row.id), ["lookup-history"]);
+    // Leave the shared fixture as it was for the existing list/count tests.
+    await testDb.sql`delete from public.orders where id in ('lookup-history', 'lookup-other-tenant')`;
+  });
+
   test("require a signed-in user", async () => {
     assert.equal((await app.inject({ method: "GET", url: "/orders/live" })).statusCode, 401);
     const put = await app.inject({

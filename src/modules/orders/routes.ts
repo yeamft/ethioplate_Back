@@ -2,7 +2,7 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { ALL_WRITER_ROLES } from "../auth/permissions.js";
 import { MANAGER_ROLES } from "../auth/roles.js";
-import { deleteOrder, listLiveOrders, listOrdersPage, upsertOrders } from "./repository.js";
+import { deleteOrder, listLiveOrders, listOrdersByIds, listOrdersPage, upsertOrders } from "./repository.js";
 import { orderRowOutput, orderSaveResultSchema, orderSaveRowSchema } from "./schema.js";
 
 const errorSchema = z.object({ error: z.string(), message: z.string() });
@@ -13,6 +13,19 @@ const BATCH_BODY_LIMIT = 5 * 1024 * 1024;
 
 export const orderRoutes: FastifyPluginAsyncZod = async (app) => {
   app.addHook("preHandler", app.authenticate);
+
+  app.post(
+    "/orders/lookup",
+    {
+      schema: {
+        body: z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(200) }),
+        response: { 200: z.object({ rows: z.array(orderRowOutput) }) },
+      },
+    },
+    async (request) => ({
+      rows: await listOrdersByIds(app.sql, request.user.tid, request.body.ids),
+    }),
+  );
 
   app.get(
     "/orders/live",
