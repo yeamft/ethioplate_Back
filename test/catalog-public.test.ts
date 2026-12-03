@@ -232,17 +232,35 @@ describe("public guest endpoints", () => {
       (await app.inject({ method: "GET", url: "/public/nope/profile" })).statusCode,
       404,
     );
-    await app.inject({
+    const logoUrl = "https://res.cloudinary.com/djwboszae/image/upload/v1782221636/TA_qrmf8d.png";
+    const saved = await app.inject({
       method: "PUT",
       url: "/modules/settings/records",
       headers: auth(tokenA),
-      payload: { records: [{ id: "restaurant_profile", name: "Habesha House" }] },
+      payload: { records: [{ id: "restaurant_profile", name: "Habesha House", logoUrl }] },
     });
+    assert.equal(saved.statusCode, 200, saved.body);
     const res = await app.inject({ method: "GET", url: "/public/default/profile" });
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().profile.name, "Habesha House");
+    assert.equal(res.json().profile.logoUrl, logoUrl);
+    assert.equal(res.headers["cache-control"], "no-store");
     const b = await app.inject({ method: "GET", url: "/public/tenant-b/profile" });
     assert.equal(b.json().profile, null);
+
+    for (const nextLogo of ["https://example.com/updated-logo.png", ""]) {
+      const update = await app.inject({
+        method: "PUT",
+        url: "/modules/settings/records",
+        headers: auth(tokenA),
+        payload: { records: [{ id: "restaurant_profile", name: "Habesha House", logoUrl: nextLogo }] },
+      });
+      assert.equal(update.statusCode, 200, update.body);
+      const loginProfile = await app.inject({ method: "GET", url: "/public/default/profile" });
+      assert.equal(loginProfile.json().profile.logoUrl, nextLogo);
+      const otherRestaurant = await app.inject({ method: "GET", url: "/public/tenant-b/profile" });
+      assert.equal(otherRestaurant.json().profile, null);
+    }
   });
 
   test("the guest menu shows what is on sale, without costs", async () => {

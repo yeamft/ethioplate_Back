@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { createPlatformAdmin, createRestaurantAdmin } from "../../db/bootstrap.js";
+import { loginLookup } from "../auth/login-lookup.js";
 import { loginPasswordTaken, revokeSessions } from "../staff/repository.js";
 import { DEFAULT_RESTAURANT_SLUG, readPlatformSettings } from "./settings.js";
 
@@ -398,6 +399,7 @@ export const platformRoutes: FastifyPluginAsyncZod = async (app) => {
         await tx`
           update public.profiles set
             login_password_hash = extensions.crypt(${password}, extensions.gen_salt('bf', 10)),
+            login_password_lookup = ${loginLookup(id, password)},
             updated_at = now()
           where id = ${userId}
         `;

@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { verify } from "@node-rs/bcrypt";
 import type { Queryable } from "../../db/client.js";
 
 // Keyed lookup for POS (password-only) sign-in, so a sign-in bcrypt-checks one
@@ -38,4 +39,24 @@ export function lookupCandidates(sql: Queryable, tenantId: string, password: str
     or p.login_password_lookup is null
     or left(p.login_password_lookup, 9) <> ${`${keyId}:`}
   )`;
+}
+
+/**
+ * The candidates whose bcrypt hash matches the password. Checked in Node, not
+ * with pgcrypto in the query: Postgres runs crypt() one row after another in a
+ * single backend (~130 ms each), while these run in parallel on the libuv
+ * thread pool, and the CPU cost stays on the API instead of the database.
+ * Every candidate is checked, so a password shared by two profiles is seen.
+ */
+export async function matchingPasswordHashes<T extends { login_password_hash: string }>(
+  password: string,
+  candidates: readonly T[],
+): Promise<T[]> {
+  const matches = await Promise.all(
+    candidates.map((c) =>
+      // A malformed hash cannot match anything; it must not fail the sign-in.
+      verify(password, c.login_password_hash).catch(() => false),
+    ),
+  );
+  return candidates.filter((_, i) => matches[i]);
 }

@@ -1,6 +1,6 @@
 import type { Queryable } from "../../db/client.js";
 import { restaurantModeAllows } from "../platform/settings.js";
-import { loginLookup, lookupCandidates } from "./login-lookup.js";
+import { loginLookup, lookupCandidates, matchingPasswordHashes } from "./login-lookup.js";
 
 export type StaffUser = {
   id: string;
@@ -104,34 +104,33 @@ export async function findUserByLoginPassword(
   tenantId: string,
   password: string,
 ): Promise<PasswordOnlyResult> {
-  // Narrow to the profiles that can match first (materialized, so bcrypt runs
-  // only on them): normally exactly one, instead of every staff member.
+  // Narrow to the profiles that can match (normally exactly one; more while
+  // some profiles still lack a lookup), then bcrypt-check them in parallel.
   const lookup = loginLookup(tenantId, password);
-  const rows = await sql<(StaffRow & { lookup_current: boolean })[]>`
-    with cand as materialized (
-      select p.id from public.profiles p
-      where p.tenant_id = ${tenantId}
-        and p.login_password_hash is not null
-        and ${lookupCandidates(sql, tenantId, password)}
-    )
-    select ${STAFF_COLUMNS(sql)}, p.login_password_lookup is not distinct from ${lookup} as lookup_current
-    from cand
-    join public.profiles p on p.id = cand.id
+  const candidates = await sql<
+    (StaffRow & { login_password_hash: string; lookup_current: boolean })[]
+  >`
+    select ${STAFF_COLUMNS(sql)}, p.login_password_hash,
+      p.login_password_lookup is not distinct from ${lookup} as lookup_current
+    from public.profiles p
     join auth.users u on u.id = p.id
     join public.tenants t on t.id = p.tenant_id
-    where p.login_password_hash = extensions.crypt(${password}, p.login_password_hash)
+    where p.tenant_id = ${tenantId}
+      and p.login_password_hash is not null
+      and ${lookupCandidates(sql, tenantId, password)}
       and ${SIGN_IN_ALLOWED(sql)}
-    limit 2
   `;
-  if (rows.length > 1) return { kind: "ambiguous" };
-  const row = rows[0];
+  const matched = await matchingPasswordHashes(password, candidates);
+  if (matched.length > 1) return { kind: "ambiguous" };
+  const row = matched[0];
   if (!row) return { kind: "none" };
   if (lookup && !row.lookup_current) {
     // Signed in by the scan (no lookup yet, or an old key): store the lookup so
-    // the next sign-in is a single check.
+    // the next sign-in is a single check. Only if the hash is still the one
+    // just verified, so a concurrent password change is not overwritten.
     await sql`
       update public.profiles set login_password_lookup = ${lookup}
-      where id = ${row.id} and login_password_hash = extensions.crypt(${password}, login_password_hash)
+      where id = ${row.id} and login_password_hash = ${row.login_password_hash}
     `;
   }
   return { kind: "ok", user: toStaffUser(row) };

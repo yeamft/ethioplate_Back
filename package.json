@@ -6,9 +6,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
+    "dev": "UV_THREADPOOL_SIZE=8 tsx watch --env-file-if-exists=.env src/server.ts",
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/server.js",
+    "start": "UV_THREADPOOL_SIZE=8 node dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -19,7 +19,7 @@
     "platform:create-admin": "tsx --env-file-if-exists=.env src/scripts/create-platform-admin.ts",
     "platform:grant": "tsx --env-file-if-exists=.env src/scripts/platform-grant.ts",
     "admin:create": "tsx --env-file-if-exists=.env src/scripts/create-admin.ts",
-    "db:reset-data":"tsx --env-file-if-exists=.env src/scripts/reset-data.ts",
+    "db:reset-data": "tsx --env-file-if-exists=.env src/scripts/reset-data.ts",
     "db:pull": "drizzle-kit pull"
   },
   "dependencies": {
@@ -27,10 +27,12 @@
     "@fastify/cors": "^11.4.0",
     "@fastify/jwt": "^10.2.7",
     "@fastify/rate-limit": "^11.2.2",
+    "@node-rs/bcrypt": "^1.10.7",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
     "fastify-type-provider-zod": "^7.0.0",
     "postgres": "^3.4.9",
+    "sharp": "^0.34.5",
     "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },

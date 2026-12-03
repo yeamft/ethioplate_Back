@@ -17,6 +17,7 @@ import { paymentRoutes } from "./modules/payments/routes.js";
 import { platformRoutes } from "./modules/platform/routes.js";
 import { printRoutes } from "./modules/print/routes.js";
 import { publicRoutes } from "./modules/public/routes.js";
+import { pwaRoutes } from "./modules/public/pwa-routes.js";
 import { staffRoutes } from "./modules/staff/routes.js";
 import { registerAuth } from "./plugins/auth.js";
 import { registerDb } from "./plugins/db.js";
@@ -120,6 +121,7 @@ export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }: 
   await app.register(inventoryRoutes);
   await app.register(catalogRoutes);
   await app.register(publicRoutes);
+  await app.register(pwaRoutes, { appOrigins: corsOrigins });
   await app.register(staffRoutes);
   await app.register(printRoutes);
   await app.register(platformRoutes);

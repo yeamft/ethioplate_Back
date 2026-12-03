@@ -257,6 +257,12 @@ describe("platform-only administrators (/admin)", () => {
       payload: { password: "new-grill-pass-1" },
     });
     assert.equal(reset.statusCode, 204, reset.body);
+    // The reset writes the POS lookup too, so sign-in checks one hash instead
+    // of falling back to scanning every lookup-less profile.
+    const [afterReset] = await app.sql<{ lookup: string | null }[]>`
+      select login_password_lookup as lookup from public.profiles where id = ${owner.id}
+    `;
+    assert.ok(afterReset?.lookup, "reset should store a login lookup");
     const oldLogin = await app.inject({
       method: "POST",
       url: "/auth/login/password",

@@ -1,5 +1,5 @@
 import type { Queryable } from "../../db/client.js";
-import { loginLookup, lookupCandidates } from "../auth/login-lookup.js";
+import { loginLookup, lookupCandidates, matchingPasswordHashes } from "../auth/login-lookup.js";
 import { findActiveUserById } from "../auth/repository.js";
 import { MANAGER_ROLES } from "../auth/roles.js";
 
@@ -66,19 +66,14 @@ export async function loginPasswordTaken(
   password: string,
   exceptUserId?: string,
 ) {
-  const rows = await sql`
-    with cand as materialized (
-      select p.id, p.login_password_hash from public.profiles p
-      where p.tenant_id = ${tenantId} and p.active
-        and p.login_password_hash is not null
-        and p.id <> ${exceptUserId ?? "00000000-0000-0000-0000-000000000000"}::uuid
-        and ${lookupCandidates(sql, tenantId, password)}
-    )
-    select 1 from cand
-    where login_password_hash = extensions.crypt(${password}, login_password_hash)
-    limit 1
+  const candidates = await sql<{ login_password_hash: string }[]>`
+    select p.login_password_hash from public.profiles p
+    where p.tenant_id = ${tenantId} and p.active
+      and p.login_password_hash is not null
+      and p.id <> ${exceptUserId ?? "00000000-0000-0000-0000-000000000000"}::uuid
+      and ${lookupCandidates(sql, tenantId, password)}
   `;
-  return rows.length > 0;
+  return (await matchingPasswordHashes(password, candidates)).length > 0;
 }
 
 /** Other active managers in the tenant (a tenant must always keep one). */

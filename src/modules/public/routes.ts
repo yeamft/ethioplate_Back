@@ -50,6 +50,7 @@ export const publicRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (request, reply) => {
+      reply.header("cache-control", "no-store");
       const tenantId = await findActiveTenantIdBySlug(app.sql, request.params.tenant);
       if (!tenantId) return reply.code(404).send(notFound);
       const [[record], [tenant]] = await Promise.all([
