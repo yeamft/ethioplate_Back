@@ -16,6 +16,7 @@
 #     signs in with the same password as before
 # It REPLACES any data already in the VPS database (e.g. migration seed rows).
 set -euo pipefail
+echo "transfer-from-supabase v3 (auth import with triggers off)"
 
 : "${SUPABASE_DB_URL:?set SUPABASE_DB_URL to the Supabase Session pooler URI}"
 COMPOSE=(docker compose --env-file .env.vps -f docker-compose.vps.yml)
@@ -61,11 +62,18 @@ end $$;
 SQL
 
 echo "4/5 Importing staff logins..."
-# Triggers off for this session: inserting a user would otherwise run
+# One psql session reads both the setting and the rows from stdin, so the
+# triggers stay off for the import: inserting a user would otherwise run
 # handle_new_user() and create a profile before its tenant is restored.
 # Profiles come from the public data in the next step.
-psql_dst -c "set session_replication_role = replica" \
-  -c "\\copy auth.users ($AUTH_TARGET_COLS) from stdin with (format csv)" < "$OUT/auth-users.csv"
+AUTH_TARGET_ONE_LINE=$(printf '%s' "$AUTH_TARGET_COLS" | tr -s '\n ' ' ')
+{
+  echo "set session_replication_role = replica;"
+  echo "\\copy auth.users ($AUTH_TARGET_ONE_LINE) from stdin with (format csv)"
+  cat "$OUT/auth-users.csv"
+  echo '\.'
+  echo "select count(*) as users_imported from auth.users;"
+} | psql_dst
 
 echo "5/5 Importing public data (all or nothing)..."
 "${COMPOSE[@]}" exec -T db pg_restore -U ethioplate -d ethioplate --data-only \
