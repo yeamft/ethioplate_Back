@@ -13,10 +13,16 @@ inside `ethioplate_Back`, where `Dockerfile` and `package.json` are located.
 
 Deployment files included here:
 
-- `docker-compose.vps.yml`: PostgreSQL 17, API and Caddy; build context is `.`.
-- `deploy/Caddyfile`: HTTPS and Socket.IO reverse proxy.
-- `deploy/nginx-api-http.conf`: forwards certificate validation through host Nginx.
+- `docker-compose.vps.yml`: PostgreSQL 17 and API; build context is `.`.
+- `deploy/nginx-api-http.conf`: HTTP certificate validation for the API hostname.
+- `deploy/nginx-api-https.conf`: HTTPS and Socket.IO reverse proxy on port 443.
 - `.env.vps.example`: public API hostname and the Vercel origin, with empty secrets.
+
+The Caddy service is retained under the optional `caddy` profile for the earlier
+8443 setup. The deployment below uses host Nginx, which already serves ports 80/443;
+no additional AWS inbound rule is needed. The API binds only to `127.0.0.1:4000`,
+and PostgreSQL is not published to the host. The existing admin site remains in
+`/etc/nginx/sites-enabled/admin`; do not edit that file for this deployment.
 
 First check the VPS prerequisites:
 
@@ -26,27 +32,8 @@ docker --version
 docker compose version
 ```
 
-Install Docker Engine and its Compose plugin for that Linux distribution if missing.
-Nginx already serves ports 80/443 on this VPS. Caddy publishes HTTPS on 8443 and
-HTTP on loopback port 8081. Allow inbound TCP 80 and 8443 in the AWS security group
-and host firewall; restrict SSH to your administrator IP. Keep existing rules for
-other Nginx sites. The stack does not publish ports 4000 or 5432.
-
-Install the hostname-specific Nginx rule before starting Caddy. First check
-`nginx -T` for an existing server block for `100.31.224.159.sslip.io`; if one exists,
-add the challenge location to it instead of creating a duplicate server block.
-
-```bash
-install -m 644 deploy/nginx-api-http.conf /etc/nginx/conf.d/etplate-api-http.conf
-nginx -t && systemctl reload nginx
-```
-
-Keep this rule for certificate renewals: HTTP-01 validation uses public port 80
-even though clients connect to the API on 8443. Nginx forwards only the challenge
-path to Caddy and redirects other HTTP requests for this hostname to HTTPS on 8443.
-If the API hostname changes, update both `API_HOST` and the Nginx rule.
-
-After the deployment files are pushed and pulled onto the VPS:
+Install Docker Engine and its Compose plugin for the Linux distribution if missing.
+For a **new installation only**, after pushing/pulling the deployment files:
 
 ```bash
 cp .env.vps.example .env.vps
@@ -61,7 +48,8 @@ second into `JWT_SECRET`. Keep `CORS_ORIGIN=https://etplate-repo.vercel.app` and
 the IP embedded in the hostname and all frontend API URLs. This hostname relies
 on the external sslip.io DNS service.
 
-Validate the configuration, build the API image, and start **only PostgreSQL**:
+For a new installation, validate the configuration, build the API image, and start
+PostgreSQL. Existing installations keep their `.env.vps`, database volume and image:
 
 ```bash
 docker compose --env-file .env.vps -f docker-compose.vps.yml config --quiet
@@ -69,42 +57,104 @@ docker compose --env-file .env.vps -f docker-compose.vps.yml build api
 docker compose --env-file .env.vps -f docker-compose.vps.yml up -d --wait db
 ```
 
-This creates an empty database. Transfer the existing Supabase data before starting
-the API: retain `public` application tables, `auth.users` password hashes, and
-`public.schema_migrations` if present. Check the source PostgreSQL version and
-managed-schema dependencies before choosing export/restore commands. A default
-Supabase CLI dump can omit the managed auth schema. Rehearse the restore, then stop
-old application writes for the final export and compare source/target counts.
-The transfer is a separate required step; starting this stack does not copy data.
+This deployment starts with a fresh database, as chosen for this VPS. Supabase data
+is not copied. The API applies migrations automatically on startup. If migrating
+data in a different installation, restore it before starting the API and preserve
+both the public application data and required auth rows.
 
-After a successful restore, review migrations and start the API and proxy:
+### Enable the API on the existing Nginx HTTPS listener
+
+These steps also switch an already-running VPS from port 8443 to standard HTTPS.
+Run them after pulling the current deployment files. They do not recreate the
+database volume or reset credentials.
 
 ```bash
-docker compose --env-file .env.vps -f docker-compose.vps.yml run --rm --no-deps api node dist/scripts/migrate.js --dry-run
+docker compose --env-file .env.vps -f docker-compose.vps.yml config --quiet
 docker compose --env-file .env.vps -f docker-compose.vps.yml up -d --wait api
-docker compose --env-file .env.vps -f docker-compose.vps.yml logs --tail=100 api
+curl --fail --connect-timeout 5 --max-time 15 http://127.0.0.1:4000/health/db
 ```
 
 Resolve any warning about a public seeded administrator password before exposing
-the API. Then:
+the API. Record the admin site's current HTTP response and confirm its browser
+behavior before and after the Nginx reloads:
 
 ```bash
-docker compose --env-file .env.vps -f docker-compose.vps.yml up -d proxy
-docker compose --env-file .env.vps -f docker-compose.vps.yml logs --tail=100 proxy
-curl --fail https://100.31.224.159.sslip.io:8443/health/db
+curl -sS --max-time 15 -o /dev/null -w 'Admin site HTTP status: %{http_code}\n' https://admin.goanotherlevel.tewostechsolutions.com
 ```
 
-Only after that check passes, set the frontend's Vercel production variables:
+On this VPS the baseline was HTTP 302. The duplicate port-80 redirect warning comes
+from the existing admin configuration; leave those entries unchanged.
+
+Install Certbot if it is not already available. On Ubuntu 22.04:
+
+```bash
+if ! command -v certbot >/dev/null 2>&1; then
+  apt-get update && apt-get install -y certbot
+fi
+```
+
+Replace only our API's HTTP rule. `install -b` saves any previous copy with a `~`
+suffix, outside Nginx's `*.conf` include. The rule serves validation files for this
+hostname; it does not modify other virtual hosts. If a new Nginx error appears,
+stop before reloading and restore the backed-up API file.
+
+```bash
+install -d -m 755 /var/www/etplate-acme
+install -b -m 644 deploy/nginx-api-http.conf /etc/nginx/conf.d/etplate-api-http.conf
+nginx -t && systemctl reload nginx
+```
+
+Obtain a dedicated certificate with the webroot authenticator. `certonly` does not
+automatically rewrite the admin site's Nginx configuration. Complete any email and
+terms prompts in the terminal. The deploy hook is saved for future renewals:
+
+```bash
+certbot certonly --webroot -w /var/www/etplate-acme \
+  --cert-name etplate-api -d 100.31.224.159.sslip.io \
+  --deploy-hook 'nginx -t && systemctl reload nginx'
+```
+
+Only after certificate issuance succeeds, install the API's HTTPS virtual host:
+
+```bash
+install -b -m 644 deploy/nginx-api-https.conf /etc/nginx/conf.d/etplate-api-https.conf
+nginx -t && systemctl reload nginx
+curl --fail --connect-timeout 5 --max-time 15 https://100.31.224.159.sslip.io/health/db
+curl -sS --max-time 15 -o /dev/null -w 'Admin site HTTP status: %{http_code}\n' https://admin.goanotherlevel.tewostechsolutions.com
+```
+
+Check both sites in a browser as well. The API hostname selects the new server
+block on the existing 443 listener. Nginx forwards WebSocket upgrades to the API
+and sets forwarding headers itself. Once these checks pass, stop only the unused
+Caddy service (if it was started previously), retaining its volumes:
+
+```bash
+docker compose --env-file .env.vps -f docker-compose.vps.yml stop proxy
+certbot renew --cert-name etplate-api --dry-run
+systemctl list-timers --all | grep -i certbot
+```
+
+Confirm a Certbot renewal timer (or an existing renewal cron job) is enabled. For
+the Ubuntu apt package, enable it with `systemctl enable --now certbot.timer` if
+needed. Keep the HTTP validation directory and rule in place for renewals. If the
+API hostname changes, update both Nginx files, issue a certificate covering the
+new name, and update the frontend/printer URLs.
+
+### Connect Vercel and the print agent
+
+Only after the API works publicly, set the frontend's Vercel production variables:
 
 ```dotenv
 VITE_API_URL=/api
-VITE_WS_URL=https://100.31.224.159.sslip.io:8443
+VITE_WS_URL=https://100.31.224.159.sslip.io
 ```
 
 In the **frontend repository**, change the `/api/:path*` rewrite destination in
-`vercel.json` to `https://100.31.224.159.sslip.io:8443/:path*`, then redeploy. Check
+`vercel.json` to `https://100.31.224.159.sslip.io/:path*`, then redeploy. Check
 `https://etplate-repo.vercel.app/api/health/db`, login, session restoration after a
-reload, live updates and printing. Keep Supabase intact until verification is done.
+reload, live updates and printing. On the cashier computer, set
+`PRINT_API_URL=https://100.31.224.159.sslip.io` and restart the print agent. Its
+credentials must belong to a restaurant account with printing permissions.
 
 The `.env.vps` file is private and separate from the existing `.env` pointing at
 Supabase. Ignore rules do not untrack already committed files: remove `.env` from

@@ -39,6 +39,9 @@ services:
       COOKIE_SECURE: "true"
       COOKIE_SAME_SITE: strict
       COOKIE_PATH_PREFIX: /api
+    # Host Nginx forwards the API hostname to this loopback-only listener.
+    ports:
+      - "127.0.0.1:4000:4000"
     networks:
       - database
       - web
@@ -55,6 +58,8 @@ services:
       driver: local
 
   proxy:
+    # Optional legacy 8443 setup. Host Nginx serves the API on public 443 now.
+    profiles: ["caddy"]
     image: caddy:2-alpine
     restart: unless-stopped
     environment:
