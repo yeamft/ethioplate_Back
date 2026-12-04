@@ -61,7 +61,11 @@ end $$;
 SQL
 
 echo "4/5 Importing staff logins..."
-psql_dst -c "\\copy auth.users ($AUTH_TARGET_COLS) from stdin with (format csv)" < "$OUT/auth-users.csv"
+# Triggers off for this session: inserting a user would otherwise run
+# handle_new_user() and create a profile before its tenant is restored.
+# Profiles come from the public data in the next step.
+psql_dst -c "set session_replication_role = replica" \
+  -c "\\copy auth.users ($AUTH_TARGET_COLS) from stdin with (format csv)" < "$OUT/auth-users.csv"
 
 echo "5/5 Importing public data (all or nothing)..."
 "${COMPOSE[@]}" exec -T db pg_restore -U ethioplate -d ethioplate --data-only \
