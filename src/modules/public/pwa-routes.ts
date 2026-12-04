@@ -10,6 +10,8 @@ import { ICON_FILES, logoVersion, renderIcon, type IconFile } from "./app-icons.
 export type PwaRoutesOptions = {
   /** Web app origins allowed to install from these manifests (the CORS list). */
   appOrigins: readonly string[];
+  /** CORS_ORIGIN=*: any http(s) origin may install. */
+  allowAnyOrigin?: boolean;
 };
 
 const tenantParams = z.object({ tenant: z.string().trim().min(1).max(100) });
@@ -60,7 +62,8 @@ export const pwaRoutes: FastifyPluginAsyncZod<PwaRoutesOptions> = async (app, op
       // start_url and scope must be on the app's own origin; only trusted app
       // origins are accepted so this cannot advertise someone else's site.
       const origin = new URL(request.query.origin).origin;
-      if (!appOrigins.has(origin)) {
+      const webOrigin = origin.startsWith("https://") || origin.startsWith("http://");
+      if (!(opts.allowAnyOrigin ? webOrigin : appOrigins.has(origin))) {
         return reply.code(400).send({ error: "bad_origin", message: "Unknown app origin" });
       }
       const found = await restaurant(request.params.tenant);

@@ -91,7 +91,8 @@ async function loadRows(sql: Queryable, tenantId: string, table: LiveTable, keys
 
 export function registerRealtime(
   app: FastifyInstance,
-  opts: { origins: string[]; expirySweepMs?: number },
+  /** `true` accepts any origin (CORS_ORIGIN=*). */
+  opts: { origins: string[] | true; expirySweepMs?: number },
 ) {
   const io = new Server<
     Record<string, never>,

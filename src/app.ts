@@ -86,8 +86,11 @@ export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }: 
   const corsOrigins = env.CORS_ORIGIN.split(",")
     .map((o) => o.trim())
     .filter(Boolean);
+  // CORS_ORIGIN=* accepts any browser origin (the request's origin is echoed
+  // back, as credentials rule out a literal "*").
+  const allowAnyOrigin = corsOrigins.includes("*");
   await app.register(cors, {
-    origin: corsOrigins,
+    origin: allowAnyOrigin ? true : corsOrigins,
     credentials: true,
     // @fastify/cors only allows GET/HEAD/POST by default; browsers would then
     // refuse every PUT/DELETE (saving menus, tables, orders, staff, stock...).
@@ -103,7 +106,10 @@ export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }: 
     accessTokenTtlSeconds: env.ACCESS_TOKEN_TTL_SECONDS,
   });
 
-  registerRealtime(app, { origins: corsOrigins, expirySweepMs: realtimeExpirySweepMs });
+  registerRealtime(app, {
+    origins: allowAnyOrigin ? true : corsOrigins,
+    expirySweepMs: realtimeExpirySweepMs,
+  });
 
   await app.register(healthRoutes);
   await app.register(authRoutes, {
@@ -121,7 +127,7 @@ export async function buildApp({ env, db, sql, logger, realtimeExpirySweepMs }: 
   await app.register(inventoryRoutes);
   await app.register(catalogRoutes);
   await app.register(publicRoutes);
-  await app.register(pwaRoutes, { appOrigins: corsOrigins });
+  await app.register(pwaRoutes, { appOrigins: corsOrigins, allowAnyOrigin });
   await app.register(staffRoutes);
   await app.register(printRoutes);
   await app.register(platformRoutes);
