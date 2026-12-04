@@ -2,8 +2,98 @@
 
 Self-hosted backend replacing Supabase: **Fastify + TypeScript + Zod + Drizzle + PostgreSQL**.
 
-The frontend (repo root) still talks to Supabase today. Domains move to this API one at a
-time; see "Roadmap" below.
+The frontend talks to this API. PostgreSQL can run on Supabase or on your own VPS;
+the API supplies authentication and realtime updates.
+
+## Deploy the standalone backend repository to AWS
+
+The `ethioplate_Back` repository contains the backend at its root. Clone that
+repository on the VPS; the frontend remains on Vercel. Run the following commands
+inside `ethioplate_Back`, where `Dockerfile` and `package.json` are located.
+
+Deployment files included here:
+
+- `docker-compose.vps.yml`: PostgreSQL 17, API and Caddy; build context is `.`.
+- `deploy/Caddyfile`: HTTPS and Socket.IO reverse proxy.
+- `.env.vps.example`: public API hostname and the Vercel origin, with empty secrets.
+
+First check the VPS prerequisites:
+
+```bash
+cat /etc/os-release
+docker --version
+docker compose version
+```
+
+Install Docker Engine and its Compose plugin for that Linux distribution if missing.
+Allow inbound TCP 80 and 443 in the AWS security group and host firewall; restrict
+SSH to your administrator IP. The stack does not publish ports 4000 or 5432.
+
+After the deployment files are pushed and pulled onto the VPS:
+
+```bash
+cp .env.vps.example .env.vps
+chmod 600 .env.vps
+openssl rand -hex 32
+openssl rand -hex 48
+```
+
+Edit `.env.vps` and paste the first generated value into `POSTGRES_PASSWORD` and the
+second into `JWT_SECRET`. Keep `CORS_ORIGIN=https://etplate-repo.vercel.app` and
+`API_HOST=100.31.224.159.sslip.io`. Use a stable AWS public IP; if it changes, update
+the IP embedded in the hostname and all frontend API URLs. This hostname relies
+on the external sslip.io DNS service.
+
+Validate the configuration, build the API image, and start **only PostgreSQL**:
+
+```bash
+docker compose --env-file .env.vps -f docker-compose.vps.yml config --quiet
+docker compose --env-file .env.vps -f docker-compose.vps.yml build api
+docker compose --env-file .env.vps -f docker-compose.vps.yml up -d --wait db
+```
+
+This creates an empty database. Transfer the existing Supabase data before starting
+the API: retain `public` application tables, `auth.users` password hashes, and
+`public.schema_migrations` if present. Check the source PostgreSQL version and
+managed-schema dependencies before choosing export/restore commands. A default
+Supabase CLI dump can omit the managed auth schema. Rehearse the restore, then stop
+old application writes for the final export and compare source/target counts.
+The transfer is a separate required step; starting this stack does not copy data.
+
+After a successful restore, review migrations and start the API and proxy:
+
+```bash
+docker compose --env-file .env.vps -f docker-compose.vps.yml run --rm --no-deps api node dist/scripts/migrate.js --dry-run
+docker compose --env-file .env.vps -f docker-compose.vps.yml up -d --wait api
+docker compose --env-file .env.vps -f docker-compose.vps.yml logs --tail=100 api
+```
+
+Resolve any warning about a public seeded administrator password before exposing
+the API. Then:
+
+```bash
+docker compose --env-file .env.vps -f docker-compose.vps.yml up -d proxy
+docker compose --env-file .env.vps -f docker-compose.vps.yml logs --tail=100 proxy
+curl --fail https://100.31.224.159.sslip.io/health/db
+```
+
+Only after that check passes, set the frontend's Vercel production variables:
+
+```dotenv
+VITE_API_URL=/api
+VITE_WS_URL=https://100.31.224.159.sslip.io
+```
+
+In the **frontend repository**, change the `/api/:path*` rewrite destination in
+`vercel.json` to `https://100.31.224.159.sslip.io/:path*`, then redeploy. Check
+`https://etplate-repo.vercel.app/api/health/db`, login, session restoration after a
+reload, live updates and printing. Keep Supabase intact until verification is done.
+
+The `.env.vps` file is private and separate from the existing `.env` pointing at
+Supabase. Ignore rules do not untrack already committed files: remove `.env` from
+Git tracking and rotate any real credentials that were committed. Never commit
+database backups. Keep backups off the VPS and do not run `down -v`, which deletes
+the database and certificate volumes.
 
 ## Run locally
 

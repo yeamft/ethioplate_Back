@@ -1,0 +1,4 @@
+{$API_HOST} {
+    # Includes Socket.IO polling and WebSocket upgrades.
+    reverse_proxy api:4000
+}

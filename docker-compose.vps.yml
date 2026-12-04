@@ -1,0 +1,85 @@
+# Run from the backend repository root (ethioplate_Back):
+# docker compose --env-file .env.vps -f docker-compose.vps.yml ...
+# Standalone VPS stack; do not merge with docker-compose.yml.
+name: ethioplate-vps
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ethioplate
+      POSTGRES_DB: ethioplate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.vps}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ethioplate -d ethioplate"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging:
+      driver: local
+
+  api:
+    build:
+      context: .
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4000
+      DATABASE_URL: postgres://ethioplate:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.vps}@db:5432/ethioplate
+      DATABASE_SSL: "false"
+      CORS_ORIGIN: ${CORS_ORIGIN:?set the Vercel frontend origin in .env.vps}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env.vps}
+      TRUST_PROXY: "true"
+      COOKIE_SECURE: "true"
+      COOKIE_SAME_SITE: strict
+      COOKIE_PATH_PREFIX: /api
+    networks:
+      - database
+      - web
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/db').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 10
+    logging:
+      driver: local
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      API_HOST: ${API_HOST:?set API_HOST in .env.vps}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - web
+    depends_on:
+      api:
+        condition: service_healthy
+    logging:
+      driver: local
+
+networks:
+  database:
+    internal: true
+  web:
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
