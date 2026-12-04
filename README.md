@@ -15,6 +15,7 @@ Deployment files included here:
 
 - `docker-compose.vps.yml`: PostgreSQL 17, API and Caddy; build context is `.`.
 - `deploy/Caddyfile`: HTTPS and Socket.IO reverse proxy.
+- `deploy/nginx-api-http.conf`: forwards certificate validation through host Nginx.
 - `.env.vps.example`: public API hostname and the Vercel origin, with empty secrets.
 
 First check the VPS prerequisites:
@@ -26,8 +27,24 @@ docker compose version
 ```
 
 Install Docker Engine and its Compose plugin for that Linux distribution if missing.
-Allow inbound TCP 80 and 443 in the AWS security group and host firewall; restrict
-SSH to your administrator IP. The stack does not publish ports 4000 or 5432.
+Nginx already serves ports 80/443 on this VPS. Caddy publishes HTTPS on 8443 and
+HTTP on loopback port 8081. Allow inbound TCP 80 and 8443 in the AWS security group
+and host firewall; restrict SSH to your administrator IP. Keep existing rules for
+other Nginx sites. The stack does not publish ports 4000 or 5432.
+
+Install the hostname-specific Nginx rule before starting Caddy. First check
+`nginx -T` for an existing server block for `100.31.224.159.sslip.io`; if one exists,
+add the challenge location to it instead of creating a duplicate server block.
+
+```bash
+install -m 644 deploy/nginx-api-http.conf /etc/nginx/conf.d/etplate-api-http.conf
+nginx -t && systemctl reload nginx
+```
+
+Keep this rule for certificate renewals: HTTP-01 validation uses public port 80
+even though clients connect to the API on 8443. Nginx forwards only the challenge
+path to Caddy and redirects other HTTP requests for this hostname to HTTPS on 8443.
+If the API hostname changes, update both `API_HOST` and the Nginx rule.
 
 After the deployment files are pushed and pulled onto the VPS:
 
@@ -74,18 +91,18 @@ the API. Then:
 ```bash
 docker compose --env-file .env.vps -f docker-compose.vps.yml up -d proxy
 docker compose --env-file .env.vps -f docker-compose.vps.yml logs --tail=100 proxy
-curl --fail https://100.31.224.159.sslip.io/health/db
+curl --fail https://100.31.224.159.sslip.io:8443/health/db
 ```
 
 Only after that check passes, set the frontend's Vercel production variables:
 
 ```dotenv
 VITE_API_URL=/api
-VITE_WS_URL=https://100.31.224.159.sslip.io
+VITE_WS_URL=https://100.31.224.159.sslip.io:8443
 ```
 
 In the **frontend repository**, change the `/api/:path*` rewrite destination in
-`vercel.json` to `https://100.31.224.159.sslip.io/:path*`, then redeploy. Check
+`vercel.json` to `https://100.31.224.159.sslip.io:8443/:path*`, then redeploy. Check
 `https://etplate-repo.vercel.app/api/health/db`, login, session restoration after a
 reload, live updates and printing. Keep Supabase intact until verification is done.
 

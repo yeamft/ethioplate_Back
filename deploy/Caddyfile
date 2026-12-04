@@ -1,4 +1,11 @@
 {$API_HOST} {
+    # Nginx owns public ports 80/443. It forwards HTTP-01 challenges here;
+    # clients reach this container's HTTPS listener through host port 8443.
+    tls {
+        issuer acme {
+            disable_tlsalpn_challenge
+        }
+    }
     # Includes Socket.IO polling and WebSocket upgrades.
     reverse_proxy api:4000
 }
