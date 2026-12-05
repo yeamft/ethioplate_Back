@@ -1,6 +1,14 @@
 import type { Queryable } from "../../db/client.js";
 import { upsertTenantRows } from "../../db/tenant-upsert.js";
 import {
+  loadTenantStaff,
+  StaffDirectory,
+  staffFieldIs,
+  stampStaffIds,
+  type StaffActor,
+  type StaffFieldSpec,
+} from "../staff/identity.js";
+import {
   FINAL_ORDER_STATUSES,
   LIVE_ORDER_STATUSES,
   ORDER_WRITABLE_COLUMNS,
@@ -98,6 +106,53 @@ export type OrderSaveRow = OrderRowInput & {
   version?: number;
 };
 
+/** Staff name columns on an order and the profile id stored beside each. */
+export const ORDER_STAFF_FIELDS: readonly StaffFieldSpec[] = [
+  { name: "waiter", id: "waiter_id", kind: "waiter" },
+  { name: "ordered_by_waiter", id: "ordered_by_waiter_id", kind: "waiter" },
+  { name: "entered_by_cashier", id: "entered_by_cashier_id", kind: "cashier" },
+  { name: "receipt_generated_by", id: "receipt_generated_by_id", kind: "cashier" },
+  { name: "closed_by_cashier", id: "closed_by_cashier_id", kind: "cashier" },
+  { name: "waiter_transfer_requested_to", id: "waiter_transfer_requested_to_id", kind: "waiter" },
+];
+
+const STAFF_COLUMNS = ORDER_STAFF_FIELDS.flatMap((spec) => [spec.name, spec.id]);
+
+type StoredOrderHead = {
+  id: string;
+  tenant_id: string | null;
+  version: string;
+  order_no: string;
+} & Record<string, unknown>;
+
+/**
+ * May a waiter account write this order? Waiters work only their own bills: a new
+ * order must be theirs, an existing one must already be theirs (current waiter or the
+ * one who opened it; legacy rows by exact name; an order with no waiter yet may be
+ * taken), and they cannot hand a bill to someone else directly — transfers are
+ * requested and approved by a cashier or manager.
+ */
+function waiterMayWrite(
+  next: Record<string, unknown>,
+  previous: StoredOrderHead | null,
+  account: { id: string; name: string },
+) {
+  if (!previous) return next.waiter_id === account.id;
+  const owner =
+    staffFieldIs(previous.waiter_id, previous.waiter, account) ||
+    staffFieldIs(previous.ordered_by_waiter_id, previous.ordered_by_waiter, account);
+  const unowned =
+    !previous.waiter_id &&
+    !previous.ordered_by_waiter_id &&
+    !String(previous.waiter ?? "").trim() &&
+    !String(previous.ordered_by_waiter ?? "").trim();
+  if (!owner && !unowned) return false;
+  if ("waiter" in next && next.waiter_id !== account.id && next.waiter_id !== (previous.waiter_id ?? null)) {
+    return false;
+  }
+  return true;
+}
+
 export type OrderSaveResult = {
   saved: string[];
   /** Ids owned by another restaurant: never written. */
@@ -113,6 +168,10 @@ export type OrderSaveResult = {
   conflicts: Record<string, unknown>[];
   /** Orders the device based an edit on that no longer exist (deleted by a manager). */
   gone: string[];
+  /** Not written: this user may not change them. Current rows (`{ id }` for new orders). */
+  forbidden: Record<string, unknown>[];
+  /** Staff ids settled on each saved order, by order id. */
+  staffIds: Record<string, Record<string, string | null>>;
 };
 
 /**
@@ -129,9 +188,10 @@ export type OrderSaveResult = {
 export async function upsertOrders(
   sql: Queryable,
   tenantId: string,
-  userId: string,
+  actor: StaffActor,
   rows: OrderSaveRow[],
 ): Promise<OrderSaveResult> {
+  const userId = actor.id;
   // Last row wins within a batch.
   const byId = new Map<string, OrderSaveRow>();
   for (const row of rows) byId.set(row.id, row);
@@ -139,8 +199,8 @@ export async function upsertOrders(
 
   const current = new Map(
     (
-      await sql<{ id: string; tenant_id: string | null; version: string; order_no: string }[]>`
-        select id, tenant_id, version, order_no from public.orders
+      await sql<StoredOrderHead[]>`
+        select id, tenant_id, version, order_no, ${sql(STAFF_COLUMNS)} from public.orders
         where id in ${sql(ids)}
         order by id
         for update
@@ -148,9 +208,13 @@ export async function upsertOrders(
     ).map((row) => [row.id, row] as const),
   );
 
+  const directory = new StaffDirectory(await loadTenantStaff(sql, tenantId));
+  const actorAccount = directory.get(actor.id);
+
   const rejected: string[] = [];
   const conflictIds: string[] = [];
   const gone: string[] = [];
+  const forbiddenIds: string[] = [];
   const writable: OrderSaveRow[] = [];
   for (const row of byId.values()) {
     const existing = current.get(row.id);
@@ -169,7 +233,22 @@ export async function upsertOrders(
         continue;
       }
     }
-    writable.push(row);
+    const stamped = stampStaffIds({
+      row,
+      previous: existing ?? null,
+      specs: ORDER_STAFF_FIELDS,
+      directory,
+      actor,
+    });
+    if (!stamped.ok || !stamped.row) {
+      forbiddenIds.push(row.id);
+      continue;
+    }
+    if (actor.role === "Waiter" && (!actorAccount || !waiterMayWrite(stamped.row, existing ?? null, actorAccount))) {
+      forbiddenIds.push(row.id);
+      continue;
+    }
+    writable.push(stamped.row as OrderSaveRow);
   }
 
   const newIds = writable.map((row) => row.id).filter((id) => !current.has(id));
@@ -218,7 +297,29 @@ export async function upsertOrders(
         `
       : [];
 
+  const forbiddenRows =
+    forbiddenIds.length > 0
+      ? await sql<Record<string, unknown>[]>`
+          select ${sql.unsafe(SELECT_COLUMNS)} from public.orders o
+          where o.tenant_id = ${tenantId} and o.id in ${sql(forbiddenIds)}
+        `
+      : [];
+  const forbiddenFound = new Set(forbiddenRows.map((row) => row.id));
+  const forbidden = [
+    ...forbiddenRows,
+    ...forbiddenIds.filter((id) => !forbiddenFound.has(id)).map((id) => ({ id })),
+  ];
+
   const savedSet = new Set(saved);
+  const staffIds: Record<string, Record<string, string | null>> = {};
+  for (const row of prepared) {
+    if (!savedSet.has(row.id)) continue;
+    const ids: Record<string, string | null> = {};
+    for (const spec of ORDER_STAFF_FIELDS) {
+      if (spec.id in row) ids[spec.id] = ((row as Record<string, unknown>)[spec.id] as string | null) ?? null;
+    }
+    staffIds[row.id] = ids;
+  }
   return {
     saved,
     rejected,
@@ -226,6 +327,8 @@ export async function upsertOrders(
     versions,
     conflicts: [...conflicts],
     gone,
+    forbidden,
+    staffIds,
   };
 }
 

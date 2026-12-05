@@ -113,6 +113,7 @@ export const catalogRoutes: FastifyPluginAsyncZod = async (app) => {
           request.user.tid,
           body.rows,
           body.replace,
+          { id: request.user.sub, role: role },
         );
         const changed = [...result.saved, ...deactivatedKeys];
         if (live) void app.realtime.rowsChanged(request.user.tid, live, changed);

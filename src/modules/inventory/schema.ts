@@ -20,6 +20,7 @@ export const itemRowSchema = z.object({
   purchase_price: num.optional(),
   selling_price: num.optional(),
   vip_selling_price: optNum,
+  vvip_selling_price: optNum,
   standard_cost: optNum,
   reorder_level: num.optional(),
   preferred_location: text.optional(),

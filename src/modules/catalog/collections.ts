@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { Queryable } from "../../db/client.js";
+import { loadTenantStaff, StaffDirectory, stampStaffIds, type StaffActor } from "../staff/identity.js";
 
 // Row schemas mirror the table columns the frontend's *ToRow mappers write.
 // Server-managed columns (tenant_id, created_at, updated_at) are not accepted;
@@ -32,6 +34,10 @@ const menuItem = z.object({
   single_price: optNum,
   double_price: optNum,
   half_bottle_price: optNum,
+  vvip_price: optNum,
+  vvip_single_price: optNum,
+  vvip_double_price: optNum,
+  vvip_half_bottle_price: optNum,
 });
 
 const named = z.object({
@@ -48,6 +54,8 @@ const diningTable = z.object({
   status: z.enum(["Available", "Occupied", "Reserved", "Bill", "Cleaning"]).optional(),
   guests: int.nullable().optional(),
   server: optText,
+  /** Profile id of the assigned waiter. Settled by the server (staff/identity.ts). */
+  server_id: z.uuid().nullable().optional(),
   open_min: int.nullable().optional(),
   total: optNum,
   active: z.boolean().optional(),
@@ -242,7 +250,60 @@ export type Collection = {
   replaceable?: boolean;
   /** Static column list for reads when some columns must not leave the server. Default `*`. */
   select?: string;
+  /**
+   * Server-side checks on incoming rows, run in the save transaction. Returns the rows to
+   * write and the keys refused (reported as `rejected`).
+   */
+  prepare?: (input: {
+    sql: Queryable;
+    tenantId: string;
+    actor: StaffActor;
+    rows: Record<string, unknown>[];
+  }) => Promise<{ rows: Record<string, unknown>[]; refused: string[] }>;
 };
+
+/**
+ * Tables: the assigned waiter is stored by profile id as well as name, and only staff
+ * who assign tables may change it — a waiter account updating a seat (status, guests)
+ * cannot reassign it.
+ */
+async function prepareDiningTables({
+  sql,
+  tenantId,
+  actor,
+  rows,
+}: Parameters<NonNullable<Collection["prepare"]>>[0]) {
+  const ids = rows.map((row) => String(row.id));
+  const stored = new Map(
+    (
+      await sql<{ id: string; server: string | null; server_id: string | null }[]>`
+        select id, server, server_id from public.dining_tables
+        where tenant_id = ${tenantId} and id in ${sql(ids)}
+      `
+    ).map((row) => [row.id, row] as const),
+  );
+  const directory = new StaffDirectory(await loadTenantStaff(sql, tenantId));
+  const out: Record<string, unknown>[] = [];
+  const refused: string[] = [];
+  for (const row of rows) {
+    const previous = stored.get(String(row.id)) ?? null;
+    if (actor.role === "Waiter" && previous) {
+      const { server: _server, server_id: _serverId, ...rest } = row;
+      out.push(rest);
+      continue;
+    }
+    const stamped = stampStaffIds({
+      row,
+      previous,
+      specs: [{ name: "server", id: "server_id", kind: "waiter" }],
+      directory,
+      actor,
+    });
+    if (!stamped.ok || !stamped.row) refused.push(String(row.id));
+    else out.push(stamped.row);
+  }
+  return { rows: out, refused };
+}
 
 /** URL segment → table. Every table is keyed by (tenant_id, key). */
 export const COLLECTIONS = {
@@ -276,6 +337,7 @@ export const COLLECTIONS = {
     softDelete: true,
     orderBy: "area, label",
     replaceable: true,
+    prepare: prepareDiningTables,
   },
   "stock-items": {
     table: "stock_items",

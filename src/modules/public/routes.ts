@@ -95,7 +95,8 @@ export const publicRoutes: FastifyPluginAsyncZod = async (app) => {
         app.sql`
           select id, name_en, name_am, category, price, station, emoji, veg, active,
                  pricing_mode, default_qty, qty_step, vip_price, unit_label,
-                 single_price, double_price, half_bottle_price
+                 single_price, double_price, half_bottle_price,
+                 vvip_price, vvip_single_price, vvip_double_price, vvip_half_bottle_price
           from public.menu_items where tenant_id = ${tenantId} and active
           order by category, name_en
         `,

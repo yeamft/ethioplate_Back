@@ -1,5 +1,6 @@
 import type { Queryable, Sql } from "../../db/client.js";
 import { ident, upsertTenantRows } from "../../db/tenant-upsert.js";
+import type { StaffActor } from "../staff/identity.js";
 import type { Collection } from "./collections.js";
 
 export async function listRows(
@@ -34,12 +35,18 @@ export async function saveRows(
   sql: Sql,
   c: Collection,
   tenantId: string,
-  rows: Record<string, unknown>[],
+  incoming: Record<string, unknown>[],
   replace: boolean,
+  actor: StaffActor,
 ) {
   return sql.begin(async (tx) => {
     const softDeleteCols = c.softDelete ? ["active"] : [];
-    const result = rows.length
+    const prepared =
+      c.prepare && incoming.length
+        ? await c.prepare({ sql: tx, tenantId, actor, rows: incoming })
+        : { rows: incoming, refused: [] as string[] };
+    const rows = prepared.rows;
+    const upserted = rows.length
       ? await upsertTenantRows(tx, {
           table: c.table,
           key: c.key,
@@ -50,6 +57,7 @@ export async function saveRows(
           rows: c.softDelete ? rows.map((r) => ({ active: true, ...r })) : rows,
         })
       : { saved: [], rejected: [] };
+    const result = { ...upserted, rejected: [...upserted.rejected, ...prepared.refused] };
 
     let deactivatedKeys: string[] = [];
     if (replace && c.softDelete) {
@@ -58,7 +66,8 @@ export async function saveRows(
          where tenant_id = $1::uuid and active
            and ${ident(c.key)} not in (select jsonb_array_elements_text($2::jsonb))
          returning ${ident(c.key)} as key`,
-        [tenantId, JSON.stringify(result.saved)],
+        // A refused row is kept as it is, not deactivated.
+        [tenantId, JSON.stringify([...upserted.saved, ...prepared.refused])],
       );
       deactivatedKeys = res.map((r) => r.key);
     }

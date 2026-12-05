@@ -110,13 +110,24 @@ export const orderRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request, reply) => {
       const result = await app.sql.begin((tx) =>
-        upsertOrders(tx, request.user.tid, request.user.sub, request.body.rows),
+        upsertOrders(
+          tx,
+          request.user.tid,
+          { id: request.user.sub, role: request.user.role },
+          request.body.rows,
+        ),
       );
       void app.realtime.rowsChanged(request.user.tid, "orders", result.saved);
       if (result.conflicts.length > 0) {
         request.log.info(
           { conflicts: result.conflicts.map((row) => row.id) },
           "orders changed on another device; returned for merge",
+        );
+      }
+      if (result.forbidden.length > 0) {
+        request.log.warn(
+          { forbidden: result.forbidden.map((row) => row.id) },
+          "orders refused for this user (not theirs, or unknown staff); not written",
         );
       }
       if (result.rejected.length > 0) {

@@ -20,6 +20,7 @@ import {
   listActiveStaff,
   loginPasswordTaken,
   revokeSessions,
+  staffNameTaken,
   updateStaff,
 } from "./repository.js";
 
@@ -56,6 +57,8 @@ const staffBody = z.object({
 });
 
 const isManager = (role: string) => (MANAGER_ROLES as readonly string[]).includes(role);
+const nameInUseMessage = (taken: string) =>
+  `A staff member named "${taken}" already exists. Use a different name, e.g. "${taken} 2" or add a surname.`;
 const MIN_PASSWORD = 6;
 
 export const staffRoutes: FastifyPluginAsyncZod = async (app) => {
@@ -114,6 +117,8 @@ export const staffRoutes: FastifyPluginAsyncZod = async (app) => {
       const email = body.email ?? generatedStaffEmail(body.name, randomUUID().slice(0, 8));
 
       const outcome = await app.sql.begin(async (tx) => {
+        const takenName = await staffNameTaken(tx, tenantId, body.name);
+        if (takenName) return fail(409, "name_in_use", nameInUseMessage(takenName));
         if (await loginPasswordTaken(tx, tenantId, body.password)) {
           return fail(409, "password_in_use", "That password is already in use.");
         }
@@ -167,6 +172,8 @@ export const staffRoutes: FastifyPluginAsyncZod = async (app) => {
         ) {
           return fail(409, "last_manager", "At least one manager account is required.");
         }
+        const takenName = await staffNameTaken(tx, tenantId, body.name, id);
+        if (takenName) return fail(409, "name_in_use", nameInUseMessage(takenName));
         if (body.password && (await loginPasswordTaken(tx, tenantId, body.password, id))) {
           return fail(409, "password_in_use", "That password is already in use.");
         }

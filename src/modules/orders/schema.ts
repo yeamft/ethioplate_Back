@@ -26,6 +26,8 @@ const optText = text.nullable().optional();
 const json = z.unknown();
 const jsonArray = z.array(z.unknown());
 const amount = z.union([z.number().finite(), z.string().regex(/^-?\d+(\.\d+)?$/)]);
+/** Profile id behind a staff name. The server checks and settles it; see staff/identity.ts. */
+const staffId = z.uuid().nullable().optional();
 
 export const orderRowSchema = z.object({
   id: z.string().min(1).max(100),
@@ -35,8 +37,11 @@ export const orderRowSchema = z.object({
   area: text,
   table_number: text,
   ordered_by_waiter: text.optional(),
+  ordered_by_waiter_id: staffId,
   waiter: text.optional(),
+  waiter_id: staffId,
   entered_by_cashier: text.optional(),
+  entered_by_cashier_id: staffId,
   server: optText,
   items: jsonArray.optional(),
   station_tickets: jsonArray.optional(),
@@ -53,11 +58,13 @@ export const orderRowSchema = z.object({
   receipt_number: optText,
   receipt_generated_at: optText,
   receipt_generated_by: optText,
+  receipt_generated_by_id: staffId,
   locked_for_editing: z.boolean().nullable().optional(),
   manager_authorized_changes_by: optText,
   manager_authorized_changes_at: optText,
   payment_received_at: optText,
   closed_by_cashier: optText,
+  closed_by_cashier_id: staffId,
   cancelled_at: optText,
   cancelled_by: optText,
   payment: json.optional(),
@@ -73,6 +80,7 @@ export const orderRowSchema = z.object({
   returned_by: optText,
   waiter_transfers: jsonArray.optional(),
   waiter_transfer_requested_to: optText,
+  waiter_transfer_requested_to_id: staffId,
   waiter_transfer_requested_by: optText,
   waiter_transfer_requested_at: optText,
   table_cleared_at: optText,
@@ -120,4 +128,12 @@ export const orderSaveResultSchema = upsertResultSchema.extend({
   conflicts: z.array(z.record(z.string(), z.unknown())),
   /** Orders that no longer exist (deleted); the device should drop them. */
   gone: z.array(z.string()),
+  /**
+   * Orders this user may not change (e.g. a waiter editing another waiter's bill), or
+   * that name staff outside the restaurant. Not written; each is the current row (or
+   * just `{ id }` for a new order) so the device can drop its edit.
+   */
+  forbidden: z.array(z.record(z.string(), z.unknown())),
+  /** Staff ids the server settled on each saved order, by order id. */
+  staffIds: z.record(z.string(), z.record(z.string(), z.string().nullable())),
 });

@@ -86,6 +86,30 @@ export async function countOtherManagers(sql: Queryable, tenantId: string, excep
   return row?.n ?? 0;
 }
 
+/**
+ * Staff names must be unique among a restaurant's active staff: bills, tables and
+ * reports show the name, so two people called "Eden" cannot be told apart on screen.
+ * Compared like public.staff_name_key (case, spacing and punctuation ignored).
+ * Takes a per-restaurant lock first, so two managers adding the same name at the same
+ * moment cannot both succeed. Call inside a transaction.
+ */
+export async function staffNameTaken(
+  sql: Queryable,
+  tenantId: string,
+  name: string,
+  exceptUserId?: string,
+) {
+  await sql`select pg_advisory_xact_lock(hashtext(${`staff-name:${tenantId}`}))`;
+  const [row] = await sql<{ name: string }[]>`
+    select name from public.profiles
+    where tenant_id = ${tenantId} and active
+      and public.staff_name_key(name) = public.staff_name_key(${name})
+      and id <> ${exceptUserId ?? "00000000-0000-0000-0000-000000000000"}::uuid
+    limit 1
+  `;
+  return row?.name ?? null;
+}
+
 export async function emailInUse(sql: Queryable, email: string, exceptUserId?: string) {
   const rows = await sql`
     select 1 from auth.users
