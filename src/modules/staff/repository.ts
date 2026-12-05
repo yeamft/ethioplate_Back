@@ -51,8 +51,10 @@ export async function listActiveStaff(sql: Queryable, tenantId: string) {
 }
 
 export async function findStaffInTenant(sql: Queryable, tenantId: string, id: string) {
-  const [row] = await sql<{ id: string; role: string; active: boolean; email: string | null }[]>`
-    select p.id, p.role, p.active, u.email
+  const [row] = await sql<
+    { id: string; name: string; role: string; active: boolean; email: string | null }[]
+  >`
+    select p.id, p.name, p.role, p.active, u.email
     from public.profiles p join auth.users u on u.id = p.id
     where p.id = ${id} and p.tenant_id = ${tenantId}
   `;

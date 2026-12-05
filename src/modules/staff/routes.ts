@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { MANAGER_ROLES } from "../auth/roles.js";
+import { staffNameKey } from "./identity.js";
 import {
   CENTRAL_STOCK_LOCATIONS,
   generatedStaffEmail,
@@ -172,8 +173,12 @@ export const staffRoutes: FastifyPluginAsyncZod = async (app) => {
         ) {
           return fail(409, "last_manager", "At least one manager account is required.");
         }
-        const takenName = await staffNameTaken(tx, tenantId, body.name, id);
-        if (takenName) return fail(409, "name_in_use", nameInUseMessage(takenName));
+        // Only a new name is checked: accounts that already share a name (from before
+        // this rule) can still be edited, e.g. to change a password.
+        if (staffNameKey(body.name) !== staffNameKey(target.name)) {
+          const takenName = await staffNameTaken(tx, tenantId, body.name, id);
+          if (takenName) return fail(409, "name_in_use", nameInUseMessage(takenName));
+        }
         if (body.password && (await loginPasswordTaken(tx, tenantId, body.password, id))) {
           return fail(409, "password_in_use", "That password is already in use.");
         }

@@ -141,7 +141,7 @@ before(async () => {
   // wrapper left Vite running, and the next run reused it with an old API URL).
   vite = spawn("npx", ["vite", "dev", "--port", String(WEB_PORT), "--strictPort"], {
     cwd: clientDir,
-    env: { ...process.env, VITE_API_URL: apiUrl },
+    env: { ...process.env, VITE_API_URL: apiUrl, VITE_WS_URL: apiUrl },
     stdio: "ignore",
     detached: true,
   });
