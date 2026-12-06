@@ -182,6 +182,22 @@ describe("orders", () => {
     assert.equal(Number(o1.total), 900);
   });
 
+  test("the stored total is the sum of the lines, whatever the device sends", async () => {
+    // Real case: 2,500 + 100 of lines, but a stale device sent 2,900.
+    const res = await putOrders(waiterToken, [
+      orderRow("o-total", {
+        items: [
+          { lineId: "a", name: "half gazlayt", qty: 1, unitPrice: 2500 },
+          { lineId: "b", name: "1 Liter Water", qty: 1, unitPrice: 100 },
+        ],
+        total: 2900,
+      }),
+    ]);
+    assert.equal(res.statusCode, 200, res.body);
+    const row = (await getLive(waiterToken)).find((r) => r.id === "o-total")!;
+    assert.equal(Number(row.total), 2600);
+  });
+
   test("duplicate ids in one batch: the last row wins", async () => {
     const res = await putOrders(waiterToken, [
       orderRow("o-dup", { total: 100 }),

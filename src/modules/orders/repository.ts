@@ -87,6 +87,24 @@ export async function listOrdersPage(sql: Queryable, tenantId: string, q: Orders
 
 export const formatOrderNo = (n: number) => `ORD-${String(n).padStart(4, "0")}`;
 
+/**
+ * Sum of `unitPrice × qty` over an order's lines. Null when lines were not sent
+ * or a line has no valid price (very old data): the stored total is then kept.
+ */
+export function orderLinesTotal(items: unknown): number | null {
+  if (!Array.isArray(items)) return null;
+  let sum = 0;
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") return null;
+    const line = raw as { unitPrice?: unknown; qty?: unknown };
+    const price = Number(line.unitPrice);
+    const qty = Number(line.qty ?? 0);
+    if (line.unitPrice == null || !Number.isFinite(price) || !Number.isFinite(qty)) return null;
+    sum += price * qty;
+  }
+  return Math.round(sum * 100) / 100;
+}
+
 /** Reserves `count` consecutive order numbers for the restaurant; returns the first. */
 async function reserveOrderNumbers(sql: Queryable, tenantId: string, count: number) {
   const [row] = await sql<{ last_no: string }[]>`
@@ -262,10 +280,15 @@ export async function upsertOrders(
 
   // Existing orders keep their stored number whatever the device sends. (It is
   // sent rather than omitted: the upsert's insert half needs the not-null column.)
-  const prepared = writable.map(({ version: _version, ...row }) => ({
-    ...row,
-    order_no: orderNos[row.id] ?? current.get(row.id)!.order_no,
-  }));
+  // The total is never trusted from the device: it is the sum of the lines.
+  const prepared = writable.map(({ version: _version, ...row }) => {
+    const total = orderLinesTotal(row.items);
+    return {
+      ...row,
+      ...(total == null ? {} : { total }),
+      order_no: orderNos[row.id] ?? current.get(row.id)!.order_no,
+    };
+  });
 
   const saved =
     prepared.length > 0
