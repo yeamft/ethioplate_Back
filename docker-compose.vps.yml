@@ -37,8 +37,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env.vps}
       TRUST_PROXY: "true"
       COOKIE_SECURE: "true"
-      COOKIE_SAME_SITE: strict
-      COOKIE_PATH_PREFIX: /api
+      # Behind Vercel's /api rewrite: strict + /api (the defaults). When the
+      # browser calls the API directly (VITE_API_URL = this server's URL),
+      # set COOKIE_SAME_SITE=none and COOKIE_PATH_PREFIX= (empty) in .env.vps.
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-strict}
+      COOKIE_PATH_PREFIX: ${COOKIE_PATH_PREFIX-/api}
     # Host Nginx forwards the API hostname to this loopback-only listener.
     ports:
       - "127.0.0.1:4000:4000"
