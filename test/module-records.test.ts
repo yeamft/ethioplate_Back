@@ -247,3 +247,64 @@ describe("immutable stock ledger", () => {
     assert.equal((await list(tokenA, "stock-ledger")).length, 0);
   });
 });
+
+describe("shared settings and ledger guards", () => {
+  let waiterToken: string;
+  const settings = (disconnect: boolean, audit: { id: string; changedAtIso: string }[]) => ({
+    id: "settings",
+    pos: { disconnectPosMenuFromStock: disconnect, showMenuImages: true },
+    auditLog: audit,
+    sectionMeta: {},
+  });
+  const managerAudit = { id: "audit-m", changedAtIso: "2026-12-23T05:28:00.000Z" };
+  const waiterAudit = { id: "audit-w", changedAtIso: "2026-12-23T12:58:00.000Z" };
+
+  before(async () => {
+    await createStaff(testDb.sql, { email: "waiter@example.com", password: "waiter-pass", name: "Eden", role: "Waiter" });
+    waiterToken = await accessTokenFor(app, "waiter@example.com", "waiter-pass");
+  });
+
+  test("a waiter's old settings copy cannot reconnect POS to stock or wipe the change log", async () => {
+    assert.equal((await put(tokenA, "system-settings", { records: [settings(true, [managerAudit])] })).statusCode, 200);
+    // Printer test from a device that never got the change.
+    const res = await put(waiterToken, "system-settings", { records: [settings(false, [waiterAudit])] });
+    assert.equal(res.statusCode, 200);
+    const [row] = await list(tokenA, "system-settings");
+    const data = row!.data as { pos: { disconnectPosMenuFromStock: boolean }; auditLog: { id: string }[] };
+    assert.equal(data.pos.disconnectPosMenuFromStock, true);
+    assert.deepEqual(data.auditLog.map((a) => a.id).sort(), ["audit-m", "audit-w"]);
+  });
+
+  test("a waiter cannot delete the settings record", async () => {
+    assert.equal((await put(waiterToken, "system-settings", { records: [], removedIds: ["settings"] })).statusCode, 200);
+    assert.equal((await list(tokenA, "system-settings")).length, 1);
+  });
+
+  test("a manager can still change settings and keeps the whole change log", async () => {
+    assert.equal((await put(tokenA, "system-settings", { records: [settings(false, [])] })).statusCode, 200);
+    const [row] = await list(tokenA, "system-settings");
+    const data = row!.data as { pos: { disconnectPosMenuFromStock: boolean }; auditLog: unknown[] };
+    assert.equal(data.pos.disconnectPosMenuFromStock, false);
+    assert.equal(data.auditLog.length, 2);
+  });
+
+  test("while POS is disconnected, new POS deductions are dropped; other entries are saved", async () => {
+    await put(tokenA, "system-settings", { records: [settings(true, [])] });
+    const posEntry = { id: "led-pos-1", immutable: true, type: "POS_CONSUMPTION", quantity: 1 };
+    const purchase = { id: "led-buy-1", immutable: true, type: "PURCHASE", quantity: 5 };
+    assert.equal((await put(waiterToken, "stock-ledger", { records: [posEntry, purchase] })).statusCode, 200);
+    const ids = (await list(tokenA, "stock-ledger")).map((r) => r.record_id);
+    assert.ok(ids.includes("led-buy-1"));
+    assert.ok(!ids.includes("led-pos-1"));
+  });
+
+  test("a cancelled ledger entry re-sent by an old device stays cancelled", async () => {
+    await put(tokenA, "system-settings", { records: [settings(false, [])] });
+    const posEntry = { id: "led-pos-2", immutable: true, type: "POS_CONSUMPTION", quantity: 1 };
+    assert.equal((await put(waiterToken, "stock-ledger", { records: [posEntry] })).statusCode, 200);
+    assert.ok((await list(tokenA, "stock-ledger")).some((r) => r.record_id === "led-pos-2"), "saved while connected");
+    await put(tokenA, "stock-ledger", { records: [], removedIds: ["led-pos-2"] });
+    assert.equal((await put(waiterToken, "stock-ledger", { records: [posEntry] })).statusCode, 200);
+    assert.ok(!(await list(tokenA, "stock-ledger")).some((r) => r.record_id === "led-pos-2"));
+  });
+});
